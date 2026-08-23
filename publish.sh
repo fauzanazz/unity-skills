@@ -208,19 +208,30 @@ for rel, staged in entries:
                 if sha256_file(dst) != prior:
                     conflicts.append(f"{rel}: hash changed (managed file modified)")
 
-if conflicts:
-    for c in conflicts:
-        print("CONFLICT: " + c, flush=True)
-    sys.exit(3)
-
 to_delete = []
 if receipt_exists:
     for rel_old in old:
         if (rel_old.startswith(asset_prefix) or rel_old.startswith(source_prefix)) \
                 and rel_old not in new_hashes:
             dst = os.path.abspath(os.path.join(target, rel_old))
-            if inside(target, dst) and os.path.isfile(dst):
-                to_delete.append(rel_old)
+            if not inside(target, dst):
+                conflicts.append(f"{rel_old}: destination escapes target")
+                continue
+            if not os.path.isfile(dst):
+                continue
+            prior = old.get(rel_old)
+            if prior is None:
+                conflicts.append(f"{rel_old}: present but unrecorded")
+                continue
+            if sha256_file(dst) != prior:
+                conflicts.append(f"{rel_old}: hash changed (managed file modified)")
+                continue
+            to_delete.append(rel_old)
+
+if conflicts:
+    for c in conflicts:
+        print("CONFLICT: " + c, flush=True)
+    sys.exit(3)
 
 with open(out_receipt, "w", encoding="utf-8") as f:
     json.dump({

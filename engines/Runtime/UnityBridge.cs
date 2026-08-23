@@ -65,14 +65,6 @@ namespace UnitySkills
             public double DeadlineMs;
         }
 
-        private sealed class BridgeDriver : MonoBehaviour
-        {
-            private void Update()
-            {
-                Tick();
-            }
-        }
-
         /// <summary>True while the bridge is listening.</summary>
         public static bool IsActive => _listener != null;
 
@@ -147,7 +139,7 @@ namespace UnitySkills
                 _startReason = "loopback";
 
                 var driver = new GameObject("[UnityBridgeDriver]");
-                driver.AddComponent<BridgeDriver>();
+                driver.AddComponent<UnityBridgeDriver>();
                 UnityEngine.Object.DontDestroyOnLoad(driver);
 
                 Debug.Log("[UnityBridge] listening on 127.0.0.1:" + port);
@@ -176,7 +168,7 @@ namespace UnitySkills
         }
 
         /// <summary>Main-thread pump; invoked every frame by the bridge driver.</summary>
-        private static void Tick()
+        internal static void Pump()
         {
             if (_listener == null) return;
             AcceptPending();
@@ -417,6 +409,13 @@ namespace UnitySkills
             {
                 client.Close();
             }
+        }
+    }
+    public sealed class UnityBridgeDriver : MonoBehaviour
+    {
+        private void Update()
+        {
+            UnityBridge.Pump();
         }
     }
 }

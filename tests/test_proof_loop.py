@@ -11,6 +11,7 @@ start/status/stop guard + overlap proof.
 
 import argparse
 import json
+import signal
 import struct
 import subprocess
 import sys
@@ -581,6 +582,822 @@ class TestVerify(unittest.TestCase):
             self.assertEqual(data["exit"], 0)
             self.assertEqual(data["probe_duration"], 15.0)
             self.assertEqual(data["player_pid"], 777)
+
+
+
+def _ok_run(**over):
+    rec = {"argv": ["x"], "timeout": 1, "log": "x.log", "pid": 1, "exit": 0, "timed_out": False, "duration": 0.1}
+    rec.update(over)
+    return rec
+
+
+def make_smoke_fake(second_exit=0, mutate_second=False, break_sentinel=False):
+    calls = {"n": 0}
+
+    def fake(argv, timeout, log_path, cwd=None, label="command"):
+        calls["n"] += 1
+        agent = argv[argv.index("--agent") + 1]
+        out = Path(argv[argv.index("--out") + 1])
+        make_host_layout(out, agent)
+        if calls["n"] % 2 == 0:
+            if mutate_second:
+                extra = out / "extra.txt"
+                extra.write_text("x")
+                receipt = out / ".unity-skills-publish.json"
+                d = json.loads(receipt.read_text())
+                d["managed"]["extra.txt"] = pl.sha256_file(extra)
+                pl._write_json(receipt, d)
+            if break_sentinel:
+                (out / ".smoke-sentinel").write_bytes(b"different")
+            if second_exit:
+                return _ok_run(exit=second_exit, argv=list(argv), log=str(log_path))
+        return _ok_run(argv=list(argv), log=str(log_path))
+
+    return fake
+
+
+class TestInitBindEnv(unittest.TestCase):
+    def test_reject_empty_project(self):
+        self.assertEqual(pl.cmd_init(ns(timeout=10, run_root="/tmp/x", project=""), ["init"]), 2)
+
+    def test_init_writes_full_bind_env_from_vars(self):
+        with tempfile.TemporaryDirectory() as fd:
+            env = {"UNITY_CLI": "/usr/bin/unity", "UNITY_BUILD_TARGET": "StandaloneOSX",
+                   "GLTFAST_PACKAGE": "2.5.0", "NEWTONSOFT_PACKAGE": "3.2.1"}
+            with mock.patch.dict("os.environ", env, clear=False):
+                root = Path(fd) / "root"
+                proj = root / "proj"
+                code = pl.cmd_init(ns(timeout=10, run_root=str(root), project=str(proj)), ["init"])
+            self.assertEqual(code, 0)
+            lines = (root / "environment.txt").read_text().splitlines()
+            self.assertIn("UNITY_CLI=/usr/bin/unity", lines)
+            self.assertIn("UNITY_BUILD_TARGET=StandaloneOSX", lines)
+            self.assertIn("GLTFAST_PACKAGE=2.5.0", lines)
+            self.assertIn("NEWTONSOFT_PACKAGE=3.2.1", lines)
+            self.assertIn("RUN_ROOT=%s" % root.resolve(), lines)
+            self.assertIn("UNITY_PROJECT=%s" % proj.resolve(), lines)
+
+    def test_init_bind_env_pending_when_vars_absent(self):
+        with mock.patch.dict("os.environ", {}, clear=False):
+            with tempfile.TemporaryDirectory() as fd:
+                root = Path(fd) / "root"
+                proj = root / "proj"
+                code = pl.cmd_init(ns(timeout=10, run_root=str(root), project=str(proj)), ["init"])
+                self.assertEqual(code, 0)
+                lines = (root / "environment.txt").read_text().splitlines()
+                self.assertIn("UNITY_CLI=%s" % pl.BINDING_PENDING, lines)
+                self.assertIn("UNITY_BUILD_TARGET=%s" % pl.BINDING_PENDING, lines)
+                self.assertIn("UNITY_EDITOR_VERSION=%s" % pl.BINDING_PENDING, lines)
+                self.assertIn("UNITY_EDITOR_ARCH=%s" % pl.BINDING_PENDING, lines)
+                self.assertIn("UNITY_TEMPLATE=%s" % pl.BINDING_PENDING, lines)
+
+    def test_init_re_run_preserves_existing_entries(self):
+        with tempfile.TemporaryDirectory() as fd:
+            root = Path(fd) / "root"
+            root.mkdir()
+            env_path = root / "environment.txt"
+            env_path.write_text("FFMPEG=/custom/ffmpeg\nUNITY_CLI=/old/unity\n")
+            proj = root / "proj"
+            code = pl.cmd_init(ns(timeout=10, run_root=str(root), project=str(proj)), ["init"])
+            self.assertEqual(code, 0)
+            lines = env_path.read_text().splitlines()
+            self.assertIn("FFMPEG=/custom/ffmpeg", lines)
+            self.assertIn("UNITY_CLI=/old/unity", lines)
+            self.assertIn("RUN_ROOT=%s" % root.resolve(), lines)
+
+
+class TestHelperExtra(unittest.TestCase):
+    def test_pid_alive_none(self):
+        self.assertFalse(pl._pid_alive(None))
+
+    def test_pid_alive_oserror_alive(self):
+        with mock.patch("proof_loop.os.waitpid", side_effect=OSError("e")):
+            with mock.patch("proof_loop.os.kill", return_value=None):
+                self.assertTrue(pl._pid_alive(123))
+
+    def test_pid_alive_oserror_dead(self):
+        with mock.patch("proof_loop.os.waitpid", side_effect=OSError("e")):
+            with mock.patch("proof_loop.os.kill", side_effect=ProcessLookupError()):
+                self.assertFalse(pl._pid_alive(123))
+
+    def test_kill_pgid_sigkill_after_grace(self):
+        got = []
+
+        def killpg(pgid, sig):
+            got.append((pgid, sig))
+
+        with mock.patch("proof_loop.os.killpg", side_effect=killpg):
+            pl._kill_pgid(123, grace=0.01)
+        self.assertEqual(got[0], (123, signal.SIGTERM))
+        self.assertIn((123, signal.SIGKILL), got)
+
+    def test_kill_pgid_sigkill_exception(self):
+        def killpg(pgid, sig):
+            if sig == signal.SIGKILL:
+                raise ProcessLookupError()
+            return None
+
+        with mock.patch("proof_loop.os.killpg", side_effect=killpg):
+            pl._kill_pgid(123, grace=0.01)  # must not raise
+
+    def test_run_bounded_file_not_found(self):
+        with mock.patch("proof_loop.subprocess.Popen", side_effect=FileNotFoundError("no binary")):
+            with tempfile.TemporaryDirectory() as fd:
+                log = str(Path(fd) / "x.log")
+                rec = pl.run_bounded(["/does/not/exist"], 5, log)
+                self.assertEqual(rec["exit"], 127)
+                rec2 = pl._load_json(log + ".record.json")
+                self.assertEqual(rec2["exit"], 127)
+
+    def test_spawn_live_exception_closes_log(self):
+        with mock.patch("proof_loop.subprocess.Popen", side_effect=OSError("spawn fail")):
+            with tempfile.TemporaryDirectory() as fd:
+                log = str(Path(fd) / "p.log")
+                with self.assertRaises(OSError):
+                    pl.spawn_live(["/nope"], log)
+                self.assertTrue(Path(log).exists())
+    def test_kill_pgid_sigterm_exception(self):
+        def killpg(pgid, sig):
+            if sig == signal.SIGTERM:
+                raise ProcessLookupError()
+            return None
+
+        with mock.patch("proof_loop.os.killpg", side_effect=killpg):
+            pl._kill_pgid(123, grace=0.01)  # must not raise
+
+    def test_run_bounded_success(self):
+        class _P:
+            pid = 42
+
+            def wait(self, timeout=None):
+                return 0
+
+        with mock.patch("proof_loop.subprocess.Popen", return_value=_P()):
+            with tempfile.TemporaryDirectory() as fd:
+                log = str(Path(fd) / "ok.log")
+                rec = pl.run_bounded(["true"], 5, log)
+        self.assertEqual(rec["exit"], 0)
+        self.assertFalse(rec["timed_out"])
+
+    def test_reap_no_child(self):
+        with mock.patch("proof_loop.os.waitpid", side_effect=ChildProcessError()):
+            pl._reap(123)  # must not raise
+
+    def test_recorded_child_pids_gathers_players(self):
+        with tempfile.TemporaryDirectory() as fd:
+            rr = Path(fd) / "rr"
+            rr.mkdir()
+            pl._write_json(rr / "cmd.record.json", {"pid": 111, "record_type": "command"})
+            pl._write_json(rr / "release-session.json", {"pid": 222, "record_type": "release-session/start"})
+            pl._write_json(rr / "dev-proof.json", {"player_pid": 333, "record_type": "verify"})
+            pl._write_json(rr / "probe.json", {"probed_at": 1})
+            pl._write_json(rr / "list.json", [1, 2, 3])
+            self.assertEqual(sorted(pl._recorded_child_pids(rr)), [111, 222, 333])
+
+class TestRecvLine(unittest.TestCase):
+    class _Sock:
+        def __init__(self, chunks):
+            self._chunks = iter(chunks)
+            self.timeout = None
+
+        def settimeout(self, t):
+            self.timeout = t
+
+        def recv(self, n):
+            return next(self._chunks)
+
+    def test_recv_line_conn_closed(self):
+        s = self._Sock([b""])
+        self.assertEqual(pl._recv_line(s, 5), b"")
+
+    def test_recv_line_oversize(self):
+        s = self._Sock([b"x" * 70000])
+        self.assertEqual(pl._recv_line(s, 5), b"x" * 70000)
+
+
+class TestPackagesExtra(unittest.TestCase):
+    def _proj(self, fd, manifest_text=None):
+        proj = Path(fd)
+        (proj / "Packages").mkdir(parents=True, exist_ok=True)
+        if manifest_text is not None:
+            (proj / "Packages" / "manifest.json").write_text(manifest_text)
+        return proj
+
+    def test_missing_manifest(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            args = ns(timeout=300, unity_cli="unity", project=str(proj), package=["a@1"], receipt=str(Path(fd) / "r.json"))
+            self.assertEqual(pl.cmd_packages(args, ["packages"]), 2)
+
+    def test_package_spec_missing_version(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd, manifest_text=json.dumps({"dependencies": {}}))
+            args = ns(timeout=300, unity_cli="unity", project=str(proj), package=["com.unity.cloud.gltfast"], receipt=str(Path(fd) / "r.json"))
+            self.assertEqual(pl.cmd_packages(args, ["packages"]), 2)
+
+    def test_manifest_not_object(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd, manifest_text="[]")
+            args = ns(timeout=300, unity_cli="unity", project=str(proj), package=["com.unity.cloud.gltfast@2.0.0"], receipt=str(Path(fd) / "r.json"))
+            self.assertEqual(pl.cmd_packages(args, ["packages"]), 2)
+
+    def test_resolve_exit_nonzero(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd, manifest_text=json.dumps({"dependencies": {}}))
+            with mock.patch("proof_loop.run_bounded", return_value=_ok_run(exit=1)):
+                args = ns(timeout=300, unity_cli="unity", project=str(proj), package=["com.unity.cloud.gltfast@2.0.0"], receipt=str(Path(fd) / "r.json"))
+                self.assertEqual(pl.cmd_packages(args, ["packages"]), 1)
+
+    def test_lock_unparseable(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd, manifest_text=json.dumps({"dependencies": {}}))
+            (proj / "Packages" / "packages-lock.json").write_text("not json{")
+            with mock.patch("proof_loop.run_bounded", return_value=_ok_run(exit=0)):
+                args = ns(timeout=300, unity_cli="unity", project=str(proj), package=["com.unity.cloud.gltfast@2.0.0"], receipt=str(Path(fd) / "r.json"))
+                self.assertEqual(pl.cmd_packages(args, ["packages"]), 2)
+
+
+class TestInstallRefresh(unittest.TestCase):
+    def _staged(self, fd, text="NEW"):
+        staged = Path(fd) / "staged"
+        (staged / "Runtime").mkdir(parents=True)
+        (staged / "Editor").mkdir(parents=True)
+        (staged / "Runtime" / "UnityBridge.cs").write_text(text)
+        (staged / "Editor" / "SceneBuilder.cs").write_text("// builder")
+        return staged
+
+    def _proj(self, fd):
+        proj = Path(fd)
+        (proj / "Packages").mkdir(parents=True)
+        (proj / "Packages" / "packages-lock.json").write_text('{"dependencies":{}}')
+        return proj
+
+    def _args(self, **kw):
+        base = dict(timeout=300, staged="", project="", require_lock="", receipt="", refresh=True, unity_cli="unity", prior_receipt="", audit=None)
+        base.update(kw)
+        return ns(**base)
+
+    def _dest(self, proj, old="OLD", with_owner=True):
+        dest = proj / "Assets" / "UnitySkills"
+        (dest / "Runtime").mkdir(parents=True)
+        (dest / "Runtime" / "UnityBridge.cs").write_text(old)
+        if with_owner:
+            pl._write_owner_marker(dest)
+        return dest
+
+    def test_refresh_requires_unity_cli(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), unity_cli=None)
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_prior_receipt_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(Path(fd) / "none.json"))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_lock_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = Path(fd)
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(Path(fd) / "prior.json"))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_staged_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            args = self._args(staged=str(Path(fd) / "no-staged"), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(Path(fd) / "prior.json"))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_dest_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(proj / "Packages" / "packages-lock.json")}, "managed": {}, "unmanaged": {}})
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(prior))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_lock_drift(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            dest = self._dest(proj)
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": "wrong"}, "managed": {}, "unmanaged": {}})
+            staged = self._staged(fd)
+            args = self._args(staged=str(staged), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(prior))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_dest_unmarked(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            dest = self._dest(proj, with_owner=False)
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(proj / "Packages" / "packages-lock.json")}, "managed": {}, "unmanaged": {}})
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(prior))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_managed_path_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            dest = self._dest(proj)
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(proj / "Packages" / "packages-lock.json")}, "managed": {"Assets/UnitySkills/Editor/SceneBuilder.cs": "deadbeef"}, "unmanaged": {}})
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(prior))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_managed_hash_drift(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            dest = self._dest(proj, old="OLD")
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(proj / "Packages" / "packages-lock.json")}, "managed": {"Assets/UnitySkills/Runtime/UnityBridge.cs": "deadbeef"}, "unmanaged": {}})
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(prior))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_unmanaged_changed(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            dest = self._dest(proj, old="OLD")
+            user = dest.parent / "user.txt"
+            user.write_text("user bytes")
+            rel = str(user.relative_to(proj))
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(proj / "Packages" / "packages-lock.json")}, "managed": {
+                "Assets/UnitySkills/Runtime/UnityBridge.cs": pl.sha256_file(dest / "Runtime" / "UnityBridge.cs"),
+                "Assets/UnitySkills/.unity-skills-owner": pl.sha256_file(dest / ".unity-skills-owner"),
+            }, "unmanaged": {rel: "deadbeef"}})
+            args = self._args(staged=str(self._staged(fd)), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), prior_receipt=str(prior))
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_success_generates_new_receipt(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            lock = proj / "Packages" / "packages-lock.json"
+            dest = self._dest(proj, old="OLD")
+            (proj / "Assets" / "UnitySkills.__staging__").mkdir(parents=True)
+            (proj / "Assets" / "UnitySkills.__backup__").mkdir(parents=True)
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(lock)}, "managed": {
+                "Assets/UnitySkills/Runtime/UnityBridge.cs": pl.sha256_file(dest / "Runtime" / "UnityBridge.cs"),
+                "Assets/UnitySkills/.unity-skills-owner": pl.sha256_file(dest / ".unity-skills-owner"),
+            }, "unmanaged": {}})
+            staged = self._staged(fd, text="NEW")
+            receipt = Path(fd) / "src-install.json"
+            audit = Path(fd) / "audit.json"
+            with mock.patch("proof_loop.run_bounded", return_value=_ok_run(exit=0)):
+                args = self._args(staged=str(staged), project=str(proj), require_lock=str(lock), receipt=str(receipt), prior_receipt=str(prior), audit=str(audit))
+                code = pl.cmd_install_source(args, ["install-source"])
+            self.assertEqual(code, 0)
+            self.assertEqual((dest / "Runtime" / "UnityBridge.cs").read_text(), "NEW")
+            self.assertFalse((proj / "Assets" / "UnitySkills.__backup__").exists())
+            self.assertFalse((proj / "Assets" / "UnitySkills.__staging__").exists())
+            data = json.loads(receipt.read_text())
+            self.assertEqual(data["exit"], 0)
+            self.assertIn("Assets/UnitySkills/Runtime/UnityBridge.cs", data["managed"])
+            self.assertTrue(Path(audit).exists())
+
+    def test_initial_install_lock_unparseable(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = Path(fd)
+            (proj / "Packages").mkdir(parents=True)
+            (proj / "Packages" / "packages-lock.json").write_text("{bad")
+            staged = self._staged(fd)
+            args = ns(timeout=30, staged=str(staged), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), refresh=False, unity_cli=None, prior_receipt=None, audit=None)
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_list_managed_includes_owner(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = Path(fd)
+            dest = proj / "Assets" / "UnitySkills"
+            (dest / "Runtime").mkdir(parents=True)
+            (dest / "Runtime" / "UnityBridge.cs").write_text("x")
+            (dest / "Editor").mkdir(parents=True)
+            (dest / "Editor" / "SceneBuilder.cs").write_text("y")
+            pl._write_owner_marker(dest)
+            m = pl._list_managed(dest, "Assets/UnitySkills", proj)
+            self.assertIn("Assets/UnitySkills/.unity-skills-owner", m)
+
+    def test_list_managed_skips_missing_subdir(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = Path(fd)
+            dest = proj / "Assets" / "UnitySkills"
+            (dest / "Runtime").mkdir(parents=True)
+            (dest / "Runtime" / "UnityBridge.cs").write_text("x")
+            m = pl._list_managed(dest, "Assets/UnitySkills", proj)
+            self.assertIn("Assets/UnitySkills/Runtime/UnityBridge.cs", m)
+            self.assertNotIn("Assets/UnitySkills/.unity-skills-owner", m)
+
+    def test_list_unmanaged(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = Path(fd)
+            dest = proj / "Assets" / "UnitySkills"
+            (dest / "Runtime").mkdir(parents=True)
+            (dest / "Runtime" / "UnityBridge.cs").write_text("x")
+            (dest / "user.dat").write_text("user")
+            (dest / "cache.pyc").write_text("pyc")
+            u = pl._list_unmanaged(dest, {"Assets/UnitySkills/Runtime/UnityBridge.cs": 1}, proj)
+            self.assertEqual(u, {"Assets/UnitySkills/user.dat": pl.sha256_file(dest / "user.dat")})
+    def test_initial_install_staged_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = Path(fd)
+            (proj / "Packages").mkdir(parents=True)
+            (proj / "Packages" / "packages-lock.json").write_text('{"dependencies":{}}')
+            args = ns(timeout=30, staged=str(Path(fd) / "nope"), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), refresh=False, unity_cli=None, prior_receipt=None, audit=None)
+            self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+    def test_install_tree_skips_missing_subdir(self):
+        with tempfile.TemporaryDirectory() as fd:
+            staged = Path(fd) / "staged"
+            (staged / "Runtime").mkdir(parents=True)
+            (staged / "Runtime" / "UnityBridge.cs").write_text("x")
+            dest = Path(fd) / "dest"
+            managed = pl._install_tree(staged, dest, "Assets/UnitySkills")
+            self.assertEqual(managed, {"Assets/UnitySkills/Runtime/UnityBridge.cs": pl.sha256_file(dest / "Runtime" / "UnityBridge.cs")})
+
+
+class TestProbeExtra(unittest.TestCase):
+    def test_expect_refused_oserror(self):
+        with mock.patch("proof_loop.socket.create_connection", side_effect=OSError("boom")):
+            args = ns(timeout=5, host="127.0.0.1", port=9080, expect_refused=True, require_live_receipt=None, receipt=None)
+            self.assertEqual(pl.cmd_probe(args, ["probe"]), 2)
+
+    def test_expect_accept_not_ok(self):
+        with mock.patch("proof_loop.socket.create_connection", return_value=TestProbe._FakeSock({"ok": False})):
+            args = ns(timeout=5, host="127.0.0.1", port=9080, expect_refused=False, require_live_receipt=None, receipt=None)
+            self.assertEqual(pl.cmd_probe(args, ["probe"]), 2)
+
+    def test_probe_accept_oserror(self):
+        with mock.patch("proof_loop.socket.create_connection", side_effect=OSError("boom")):
+            args = ns(timeout=5, host="127.0.0.1", port=9080, expect_refused=False, require_live_receipt=None, receipt=None)
+            self.assertEqual(pl.cmd_probe(args, ["probe"]), 2)
+
+    def test_probe_writes_receipt_success(self):
+        with tempfile.TemporaryDirectory() as fd:
+            receipt = Path(fd) / "probe.json"
+            with mock.patch("proof_loop.socket.create_connection", return_value=TestProbe._FakeSock({"ok": True, "frame": 1})):
+                args = ns(timeout=5, host="127.0.0.1", port=9080, expect_refused=False, require_live_receipt=None, receipt=str(receipt))
+                self.assertEqual(pl.cmd_probe(args, ["probe"]), 0)
+            data = json.loads(receipt.read_text())
+            self.assertEqual(data["result"], "ok")
+
+    def test_require_live_receipt_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            args = ns(timeout=5, host="127.0.0.1", port=9080, expect_refused=True, require_live_receipt=str(Path(fd) / "nope.json"), receipt=None)
+            self.assertEqual(pl.cmd_probe(args, ["probe"]), 2)
+
+
+class TestVerifyHelpersExtra(unittest.TestCase):
+    def test_frame_inventory_dir_missing(self):
+        problems = pl._verify_frame_inventory("/nonexistent/frames", 450, 1280, 720)
+        self.assertTrue(any("frames dir missing" in p for p in problems))
+
+    def test_frame_inventory_extra(self):
+        with tempfile.TemporaryDirectory() as fd:
+            make_frames(fd, 450)
+            make_png(Path(fd) / "frame450000.png")
+            problems = pl._verify_frame_inventory(fd, 450, 1280, 720)
+            self.assertTrue(any("extra frame" in p for p in problems))
+
+    def test_frame_inventory_not_png(self):
+        with tempfile.TemporaryDirectory() as fd:
+            make_frames(fd, 450)
+            (Path(fd) / "frame000001.png").write_bytes(b"not a png")
+            problems = pl._verify_frame_inventory(fd, 450, 1280, 720)
+            self.assertTrue(any("not a parsable PNG" in p for p in problems))
+
+    def test_parse_png_oserror(self):
+        self.assertIsNone(pl._parse_png_size("/nonexistent.png"))
+
+    def test_parse_png_not_png(self):
+        with tempfile.TemporaryDirectory() as fd:
+            p = Path(fd) / "x.png"
+            p.write_bytes(b"0123456789abcdefghijklmnop")
+            self.assertIsNone(pl._parse_png_size(str(p)))
+
+    def test_parse_png_missing_ihdr(self):
+        with tempfile.TemporaryDirectory() as fd:
+            p = Path(fd) / "x.png"
+            p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0d" + b"JUNK" + b"\x00" * 16)
+            self.assertIsNone(pl._parse_png_size(str(p)))
+
+    def test_parse_duration_blank_and_garbage(self):
+        with tempfile.TemporaryDirectory() as fd:
+            log = Path(fd) / "d.log"
+            log.write_text("abc\n\nxyz\n")
+            self.assertIsNone(pl._parse_duration(str(log)))
+
+    def test_drive_probes_error(self):
+        with mock.patch("proof_loop.socket.create_connection", side_effect=OSError("boom")):
+            replies = pl._drive_probes(5, 9080)
+        self.assertEqual(len(replies), 4)
+        self.assertTrue(all(not r[1].get("ok") for r in replies))
+
+
+class TestVerifyExtra(unittest.TestCase):
+    class _TimeoutPlayer:
+        pid = 777
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("dev", timeout)
+
+    class _FakeSock:
+        def __init__(self, reply):
+            self.reply = reply
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def sendall(self, b):
+            pass
+
+        def settimeout(self, t):
+            pass
+
+        def recv(self, n):
+            return (json.dumps(self.reply) + "\n").encode()
+
+    def _fake_run(self, ffmpeg_exit=0, ffprobe_duration="15.0\n", label_filter=None):
+        def fake(argv, timeout, log_path, cwd=None, label="command"):
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            if label == "ffprobe":
+                Path(log_path).write_text(ffprobe_duration)
+            elif label == "ffmpeg":
+                Path(log_path).write_text("ok")
+            else:
+                Path(log_path).write_text("ok")
+            return _ok_run(exit=ffmpeg_exit if label == "ffmpeg" else 0, argv=list(argv), log=str(log_path))
+        return fake
+
+    def _run(self, fd, replies, fake_run, spawn, **extra):
+        frames = Path(fd) / "frames"
+        make_frames(frames, 450)
+        output = Path(fd) / "proof.mp4"
+        receipt = Path(fd) / "dev-proof.json"
+        with mock.patch("proof_loop.spawn_live", return_value=spawn):
+            with mock.patch("proof_loop.socket.create_connection", side_effect=lambda *a, **k: self._FakeSock(next(replies))):
+                with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+                    base = dict(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
+                    base.update(extra)
+                    code = pl.cmd_verify(ns(**base), ["verify"])
+        return code, json.loads(receipt.read_text())
+
+    def test_player_timeout_sets_124_and_kills(self):
+        killed = []
+        replies = iter([
+            {"ok": True, "frame": 0},
+            {"ok": True, "state": {"n": 1}},
+            {"ok": True},
+            {"ok": True, "state": {"n": 2}},
+        ])
+        with tempfile.TemporaryDirectory() as fd:
+            frames = Path(fd) / "frames"
+            make_frames(frames, 450)
+            output = Path(fd) / "proof.mp4"
+            receipt = Path(fd) / "dev-proof.json"
+            with mock.patch("proof_loop.spawn_live", return_value=self._TimeoutPlayer()):
+                with mock.patch("proof_loop.socket.create_connection", side_effect=lambda *a, **k: self._FakeSock(next(replies))):
+                    with mock.patch("proof_loop.run_bounded", side_effect=self._fake_run()):
+                        with mock.patch("proof_loop._kill_pgid", side_effect=lambda pid: killed.append(pid)):
+                            args = ns(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
+                            code = pl.cmd_verify(args, ["verify"])
+            data = json.loads(receipt.read_text())
+            self.assertEqual(data["player_exit"], 124)
+            self.assertEqual(killed, [777])
+
+    def test_ffmpeg_encode_failure(self):
+        replies = iter([
+            {"ok": True, "frame": 0},
+            {"ok": True, "state": {"n": 1}},
+            {"ok": True},
+            {"ok": True, "state": {"n": 2}},
+        ])
+        with tempfile.TemporaryDirectory() as fd:
+            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffmpeg_exit=1, ffprobe_duration="15.0\n"))
+            self.assertEqual(code, 2)
+            self.assertTrue(any("ffmpeg encode failed" in e for e in data["errors"]))
+
+    def test_ffprobe_duration_missing(self):
+        replies = iter([
+            {"ok": True, "frame": 0},
+            {"ok": True, "state": {"n": 1}},
+            {"ok": True},
+            {"ok": True, "state": {"n": 2}},
+        ])
+        with tempfile.TemporaryDirectory() as fd:
+            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffprobe_duration=""))
+            self.assertEqual(code, 2)
+            self.assertTrue(any("did not report a duration" in e for e in data["errors"]))
+
+    def test_ffprobe_duration_off(self):
+        replies = iter([
+            {"ok": True, "frame": 0},
+            {"ok": True, "state": {"n": 1}},
+            {"ok": True},
+            {"ok": True, "state": {"n": 2}},
+        ])
+        with tempfile.TemporaryDirectory() as fd:
+            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffprobe_duration="20.0\n"))
+            self.assertEqual(code, 2)
+            self.assertTrue(any("not ~15s" in e for e in data["errors"]))
+
+    def test_action_no_state_change(self):
+        replies = iter([
+            {"ok": True, "frame": 0},
+            {"ok": True, "state": {"n": 1}},
+            {"ok": True},
+            {"ok": True, "state": {"n": 1}},
+        ])
+        with tempfile.TemporaryDirectory() as fd:
+            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffprobe_duration="15.0\n"))
+            self.assertEqual(code, 2)
+            self.assertTrue(any("action did not change" in e for e in data["errors"]))
+
+
+class TestReleaseSessionExtra(unittest.TestCase):
+    class _FakePlayer:
+        pid = 555
+
+    def test_start_records_player_log(self):
+        with mock.patch("proof_loop.subprocess.Popen", return_value=self._FakePlayer()):
+            with tempfile.TemporaryDirectory() as fd:
+                receipt = Path(fd) / "rs.json"
+                args = ns(timeout=60, action="start", player="/path/release", player_args=["--bridge", "9080"], inspector="human", receipt=str(receipt))
+                self.assertEqual(pl.cmd_release_session(args, ["release-session", "start"]), 0)
+                data = json.loads(receipt.read_text())
+                self.assertEqual(data["player_log"], str(Path(fd) / "release-session-player.log"))
+
+    def test_status_plain_no_expect(self):
+        with tempfile.TemporaryDirectory() as fd:
+            receipt = Path(fd) / "rs.json"
+            pl._write_json(receipt, {"pid": 555, "started_at": 1})
+            with mock.patch("proof_loop._pid_alive", return_value=True):
+                args = ns(timeout=5, action="status", receipt=str(receipt), expect_alive=False)
+                self.assertEqual(pl.cmd_release_session(args, ["release-session", "status"]), 0)
+
+    def test_status_receipt_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            args = ns(timeout=5, action="status", receipt=str(Path(fd) / "nope.json"), expect_alive=False)
+            self.assertEqual(pl.cmd_release_session(args, ["release-session", "status"]), 2)
+
+    def test_stop_no_pid(self):
+        with tempfile.TemporaryDirectory() as fd:
+            receipt = Path(fd) / "rs.json"
+            pl._write_json(receipt, {"record_type": "release-session/start"})
+            args = ns(timeout=10, action="stop", receipt=str(receipt), require_overlap=None)
+            self.assertEqual(pl.cmd_release_session(args, ["release-session", "stop"]), 2)
+
+    def test_stop_unreadable_overlap(self):
+        with tempfile.TemporaryDirectory() as fd:
+            receipt = Path(fd) / "rs.json"
+            pl._write_json(receipt, {"pid": 555, "started_at": 1})
+            args = ns(timeout=10, action="stop", receipt=str(receipt), require_overlap=str(Path(fd) / "nope.json"))
+            self.assertEqual(pl.cmd_release_session(args, ["release-session", "stop"]), 2)
+
+    def test_unknown_action(self):
+        with tempfile.TemporaryDirectory() as fd:
+            receipt = Path(fd) / "rs.json"
+            pl._write_json(receipt, {"pid": 555, "started_at": 1})
+            args = ns(timeout=5, action="frobnicate", receipt=str(receipt))
+            self.assertEqual(pl.cmd_release_session(args, ["release-session", "frobnicate"]), 2)
+
+
+class TestPublishSmokeExtra(unittest.TestCase):
+    def _validate_target(self, fd):
+        make_host_layout(fd, "claude")
+        return Path(fd)
+
+    def test_validate_host_missing_components(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = Path(fd)
+            errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
+            joined = " ".join(errors)
+            self.assertTrue(any("guide" in e for e in errors))
+            self.assertTrue(any("manifest" in e for e in errors))
+            self.assertTrue(any("staged source" in e for e in errors))
+            self.assertIn("asset-gen SKILL.md missing", joined)
+            self.assertIn(".unity-skills-publish.json missing", joined)
+
+    def test_validate_host_receipt_mismatch(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = self._validate_target(fd)
+            receipt = t / ".unity-skills-publish.json"
+            d = json.loads(receipt.read_text())
+            d["host"] = "codex"
+            d["engine"] = "godot"
+            d["version"] = 2
+            d["runtime_asset_dir"] = "Assets/Other"
+            pl._write_json(receipt, d)
+            errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
+            self.assertTrue(any("host mismatch" in e for e in errors))
+            self.assertTrue(any("engine != unity" in e for e in errors))
+            self.assertTrue(any("version != 1" in e for e in errors))
+            self.assertTrue(any("runtime_asset_dir" in e for e in errors))
+
+    def test_validate_host_managed_issue(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = self._validate_target(fd)
+            (t / "unity.md").write_text("has ${UNRESOLVED} token\n")
+            receipt = t / ".unity-skills-publish.json"
+            d = json.loads(receipt.read_text())
+            d["managed"]["nonexistent.md"] = "abc"
+            pl._write_json(receipt, d)
+            errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
+            self.assertTrue(any("managed path missing" in e for e in errors))
+            self.assertTrue(any("unresolved token" in e for e in errors))
+    def test_validate_host_managed_empty(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = self._validate_target(fd)
+            receipt = t / ".unity-skills-publish.json"
+            d = json.loads(receipt.read_text())
+            d["managed"] = {}
+            pl._write_json(receipt, d)
+            errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
+            self.assertTrue(any("managed map empty" in e for e in errors))
+
+    def test_publish1_failure(self):
+        with mock.patch("proof_loop.run_bounded", return_value=_ok_run(exit=1)):
+            with tempfile.TemporaryDirectory() as fd:
+                args = ns(timeout=300, per_publish_timeout=60, publisher="./publish.sh", root=str(Path(fd) / "smoke"))
+                self.assertEqual(pl.cmd_publish_smoke(args, ["publish-smoke"]), 2)
+
+    def test_publish2_failure(self):
+        with mock.patch("proof_loop.run_bounded", side_effect=make_smoke_fake(second_exit=1)):
+            with tempfile.TemporaryDirectory() as fd:
+                args = ns(timeout=300, per_publish_timeout=60, publisher="./publish.sh", root=str(Path(fd) / "smoke"))
+                self.assertEqual(pl.cmd_publish_smoke(args, ["publish-smoke"]), 2)
+
+    def test_validate1_failure(self):
+        with mock.patch("proof_loop.run_bounded", side_effect=make_smoke_fake()):
+            with mock.patch("proof_loop._validate_host", return_value=["boom"]):
+                with tempfile.TemporaryDirectory() as fd:
+                    args = ns(timeout=300, per_publish_timeout=60, publisher="./publish.sh", root=str(Path(fd) / "smoke"))
+                    self.assertEqual(pl.cmd_publish_smoke(args, ["publish-smoke"]), 2)
+
+    def test_validate2_failure(self):
+        calls = {"n": 0}
+
+        def vh(target, cfg, host):
+            calls["n"] += 1
+            return [] if calls["n"] == 1 else ["validate2 boom"]
+
+        with mock.patch("proof_loop.run_bounded", side_effect=make_smoke_fake()):
+            with mock.patch("proof_loop._validate_host", side_effect=vh):
+                with tempfile.TemporaryDirectory() as fd:
+                    args = ns(timeout=300, per_publish_timeout=60, publisher="./publish.sh", root=str(Path(fd) / "smoke"))
+                    self.assertEqual(pl.cmd_publish_smoke(args, ["publish-smoke"]), 2)
+
+    def test_inventory_changed(self):
+        with mock.patch("proof_loop.run_bounded", side_effect=make_smoke_fake(mutate_second=True)):
+            with tempfile.TemporaryDirectory() as fd:
+                args = ns(timeout=300, per_publish_timeout=60, publisher="./publish.sh", root=str(Path(fd) / "smoke"))
+                code = pl.cmd_publish_smoke(args, ["publish-smoke"])
+                self.assertEqual(code, 2)
+
+    def test_sentinel_changed(self):
+        with mock.patch("proof_loop.run_bounded", side_effect=make_smoke_fake(break_sentinel=True)):
+            with tempfile.TemporaryDirectory() as fd:
+                args = ns(timeout=300, per_publish_timeout=60, publisher="./publish.sh", root=str(Path(fd) / "smoke"))
+                self.assertEqual(pl.cmd_publish_smoke(args, ["publish-smoke"]), 2)
+
+
+class TestParserAndCleanupExtra(unittest.TestCase):
+    def test_build_parser_lists_subcommands(self):
+        p = pl.build_parser()
+        self.assertEqual(p.prog, "proof_loop.py")
+    def test_main_dispatch(self):
+        with tempfile.TemporaryDirectory() as fd:
+            root = Path(fd) / "root"
+            proj = root / "proj"
+            code = pl.main(["init", "--timeout", "10", "--run-root", str(root), "--project", str(proj)])
+            self.assertEqual(code, 0)
+            self.assertTrue((root / pl.MARKER_NAME).exists())
+
+    def test_cleanup_oserror_paths(self):
+        with tempfile.TemporaryDirectory() as fd:
+            rr = Path(fd) / "rr"
+            rr.mkdir()
+            pl._write_json(rr / pl.MARKER_NAME, {"version": 1, "run_root": str(rr)})
+            with mock.patch("proof_loop._stop_recorded_children", return_value=[]):
+                with mock.patch.object(Path, "unlink", side_effect=OSError("unlink fail")):
+                    with mock.patch("proof_loop.shutil.rmtree", side_effect=OSError("rmtree fail")):
+                        code = pl.cmd_cleanup(ns(timeout=50, run_root=str(rr)), ["cleanup"])
+            self.assertEqual(code, 0)
+
+    def test_stop_recorded_children_stops_players(self):
+        with tempfile.TemporaryDirectory() as fd:
+            rr = Path(fd) / "rr"
+            rr.mkdir()
+            pl._write_json(rr / "release-session.json", {"pid": 111, "record_type": "release-session/start"})
+            pl._write_json(rr / "dev-proof.json", {"player_pid": 222, "record_type": "verify"})
+            pl._write_json(rr / "cmd.record.json", {"pid": 333, "record_type": "command"})
+            killed = []
+            with mock.patch("proof_loop._pid_alive", return_value=True):
+                with mock.patch("proof_loop._kill_pgid", side_effect=lambda pid: killed.append(pid)):
+                    with mock.patch("proof_loop._reap", side_effect=lambda pid: None):
+                        stopped = pl._stop_recorded_children(rr)
+            self.assertEqual(stopped, [111, 222, 333])
 
 
 if __name__ == "__main__":

@@ -44,6 +44,21 @@ STAGED_SOURCE_REQUIRED = [
 ]
 
 MANAGED_SUBDIRS = ("Runtime", "Editor")
+# BIND-ENV receipt keys resolved from environment variables (ROADMAP BIND-ENV).
+# A missing value is written as a documented pending marker (late-resolve
+# contract), never a fabricated live value. Editor version/architecture and the
+# project-creation template are late-resolved bindings only runtime discovery
+# can fill; the connected bootstrap appends them after discovery.
+BIND_ENV_ENV_KEYS = (
+    ("UNITY_CLI", "UNITY_CLI"),
+    ("UNITY_BUILD_TARGET", "UNITY_BUILD_TARGET"),
+    ("GLTFAST_PACKAGE", "GLTFAST_PACKAGE"),
+    ("NEWTONSOFT_PACKAGE", "NEWTONSOFT_PACKAGE"),
+    ("UNITY_PROJECT_TEMPLATE", "UNITY_PROJECT_TEMPLATE"),
+)
+LATE_BINDING_KEYS = ("UNITY_EDITOR_VERSION", "UNITY_EDITOR_ARCH", "UNITY_TEMPLATE")
+EXECUTABLE_BINDINGS = (("FFMPEG", "ffmpeg"), ("FFPROBE", "ffprobe"))
+BINDING_PENDING = "__PENDING__"
 
 # --------------------------------------------------------------------------
 # Helpers
@@ -102,6 +117,33 @@ def _record_base(record_type, argv, timeout):
         "duration": None,
         "exit": None,
     }
+
+def _write_bind_env(env_path, run_root, project):
+    """Write the full BIND-ENV receipt into environment.txt (ROADMAP BIND-ENV).
+
+    Values come from env vars and resolvable executables WITHOUT running Unity.
+    Bindings only knowable at runtime are recorded as BINDING_PENDING; the
+    connected bootstrap appends them after editor discovery.
+    """
+    env_path = Path(env_path)
+    existing = {}
+    if env_path.exists():
+        for line in env_path.read_text().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                existing[k] = v
+    existing.update({"UNITY_PROJECT": str(project), "RUN_ROOT": str(run_root)})
+    for key, env_name in BIND_ENV_ENV_KEYS:
+        if key not in existing:
+            existing[key] = os.environ.get(env_name, "") or BINDING_PENDING
+    for key in LATE_BINDING_KEYS:
+        if key not in existing:
+            existing[key] = BINDING_PENDING
+    for key, exe in EXECUTABLE_BINDINGS:
+        if key not in existing:
+            existing[key] = shutil.which(exe) or BINDING_PENDING
+    env_path.write_text("".join(f"{k}={v}\n" for k, v in sorted(existing.items())))
+    return existing
 
 
 def _subset(rec):
@@ -277,14 +319,7 @@ def cmd_init(args, argv):
         _write_json(marker, {"version": 1, "run_root": str(rr), "created_at": time.time()})
 
     env = rr / "environment.txt"
-    existing = {}
-    if env.exists():
-        for line in env.read_text().splitlines():
-            if "=" in line:
-                k, v = line.split("=", 1)
-                existing[k] = v
-    existing.update({"UNITY_PROJECT": str(pr), "RUN_ROOT": str(rr)})
-    env.write_text("".join(f"{k}={v}\n" for k, v in sorted(existing.items())))
+    _write_bind_env(env, rr, pr)
 
     rec.update(
         {
@@ -1004,11 +1039,13 @@ def cmd_release_session(args, argv):
     if action == "start":
         rec = _record_base("release-session/start", argv, timeout)
         child_argv = [args.player] + list(args.player_args)
-        player = spawn_live(child_argv, str(Path(receipt_path).with_name("release-session-player.log")))
+        player_log = str(Path(receipt_path).with_name("release-session-player.log"))
+        player = spawn_live(child_argv, player_log)
         rec.update(
             {
                 "pid": player.pid,
                 "player_argv": child_argv,
+                "player_log": player_log,
                 "inspector": args.inspector,
                 "started_at": time.time(),
                 "guard_until": time.time() + timeout,
@@ -1091,14 +1128,35 @@ def cmd_release_session(args, argv):
 # --------------------------------------------------------------------------
 
 
-def _stop_recorded_children(run_root):
-    stopped = []
-    for rec_file in sorted(Path(run_root).rglob("*.record.json")):
+def _recorded_child_pids(run_root):
+    """Return {pid: source receipt} for every run-recorded child PID.
+
+    Covers command `*.record.json` children plus the live release-session and
+    development-proof player receipts. Extracted PIDs only, never names.
+    """
+    candidates = {}
+    for rec_file in sorted(Path(run_root).rglob("*.json")):
         data = _load_json(rec_file)
-        if not data:
+        if not isinstance(data, dict):
             continue
-        pid = data.get("pid")
-        if pid and _pid_alive(pid):
+        pid = None
+        if rec_file.name.endswith(".record.json"):
+            pid = data.get("pid")
+        elif data.get("record_type") == "verify":
+            pid = data.get("player_pid")
+        elif data.get("record_type") == "release-session/start":
+            pid = data.get("pid")
+        if isinstance(pid, int) and pid > 0:
+            candidates[pid] = str(rec_file)
+    return candidates
+
+
+def _stop_recorded_children(run_root):
+    """Stop only receipt-recorded children: command .record.json PIDs plus the
+    live release-session and development-proof player PIDs. Never by name."""
+    stopped = []
+    for pid in sorted(_recorded_child_pids(run_root)):
+        if _pid_alive(pid):
             _kill_pgid(pid)
             _reap(pid)
             stopped.append(pid)

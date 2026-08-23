@@ -260,7 +260,7 @@ The driver launches the Development player with `--bridge "$BRIDGE_PORT"` and ab
 {"cmd":"state"}
 ```
 
-Capture uses `Time.captureFramerate = 30` and `ScreenCapture.CaptureScreenshotAsTexture` in the Development player. It requires `frame000000.png` through `frame000449.png`, exactly 1280x720 with no gap/extra, a visible state change after `proof_action`, and a readable 15-second video. The proof verifier checks the frame/video inventory itself — the player exiting 0 means nothing; a missing, blank, or static proof blocks.
+Capture uses `Time.captureFramerate = 30` and `ScreenCapture.CaptureScreenshotAsTexture` in the Development player. It requires `frame000000.png` through `frame000449.png`, exactly 1280x720 at 30 fps with no gap/extra, a visible state change after `proof_action`, and a readable 15-second video. The proof verifier checks the frame/video inventory itself — the player exiting 0 means nothing; a missing, blank, or static proof blocks.
 
 ### 6. Named Development watch and release interaction
 

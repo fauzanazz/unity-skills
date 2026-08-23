@@ -1,0 +1,48 @@
+# =====================================================================
+# unity-skills source repository ignores.
+# This is a SOURCE repo: it publishes thin agent instructions, a guide,
+# the Development bridge, and Editor build scripts into a CONSUMER Unity
+# project. It is NOT a Unity project root. The engines/ payload must stay
+# tracked; every path below is Unity-generated noise or run-owned proof
+# output that must never be committed here.
+# =====================================================================
+
+# --- Unity-generated library/temp/build artifact roots ---
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogFiles/
+[Ee]xported[Oo]bj/
+[Uu]nity[Hh]ub.Editor/
+[Ll]ocal/
+
+# --- run-owned proof / generated output (consumer-side, never source) ---
+[Cc]aptures/
+[Gg]enerated.__staging__/
+[Gg]enerated.__backup__/
+*.unitypackage
+*.apk
+*.aab
+*.ipa
+
+# --- IDE / project files (Unity regenerates these) ---
+*.csproj
+*.sln
+*.user
+*.suo
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+.vs/
+.idea/
+*.tmp
+*.swp
+
+# --- OS / editor noise ---
+.DS_Store
+Thumbs.db

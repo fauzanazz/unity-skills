@@ -557,7 +557,7 @@ def cmd_packages(args, argv):
     rec["dependencies_added"] = {n: v for n, v in deps_to_add}
 
     resolve = run_bounded(
-        [args.unity_cli, "--no-banner", "--non-interactive", "run", str(project), "--", "-batchmode", "-quit"],
+        [args.unity_cli, "--no-banner", "--non-interactive", "run", str(project)],
         timeout,
         str(project / "Packages" / "resolve.log"),
         label="packages-resolve",
@@ -716,7 +716,7 @@ def _install_source_refresh(args, argv, rec, start, project, staged, lock_path, 
     shutil.move(str(staging), str(dest))
 
     imp = run_bounded(
-        [args.unity_cli, "--no-banner", "--non-interactive", "run", str(project), "--", "-batchmode", "-quit"],
+        [args.unity_cli, "--no-banner", "--non-interactive", "run", str(project)],
         timeout,
         str(project / "Assets" / "UnitySkills.import.log"),
         label="install-source-import",

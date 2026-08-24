@@ -240,6 +240,29 @@ class TestPackages(unittest.TestCase):
             data = json.loads(receipt.read_text())
             self.assertEqual(data["exit"], 0)
             self.assertGreater(data["lock_entries"], 0)
+    def test_run_argv_excludes_reserved_flags(self):
+        """unity run argv must not forward -batchmode/-quit after -- (CLI rejects them)."""
+        with tempfile.TemporaryDirectory() as fd:
+            proj = Path(fd)
+            (proj / "Packages").mkdir(parents=True)
+            (proj / "Packages" / "manifest.json").write_text(json.dumps({"dependencies": {}}))
+            (proj / "Packages" / "packages-lock.json").write_text(json.dumps({"dependencies": {"a": "1"}}))
+            captured = {}
+
+            def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+                Path(log_path).write_text("ok")
+                captured[label] = list(argv)
+                return {"argv": list(argv), "timeout": timeout, "log": str(log_path), "pid": 1, "exit": 0, "timed_out": False, "duration": 0.1}
+
+            with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+                args = ns(timeout=300, unity_cli="unity", project=str(proj), package=["com.unity.cloud.gltfast@2.0.0"], receipt=str(Path(fd) / "r.json"))
+                code = pl.cmd_packages(args, ["packages"])
+            self.assertEqual(code, 0)
+            rargv = captured["packages-resolve"]
+            self.assertNotIn("-batchmode", rargv)
+            self.assertNotIn("-quit", rargv)
+            self.assertNotIn("--", rargv)
+            self.assertEqual(rargv[-2:], ["run", str(proj.resolve())])
 
 
 class TestInstallSource(unittest.TestCase):
@@ -328,6 +351,40 @@ class TestInstallSource(unittest.TestCase):
                 code = pl.cmd_install_source(args, ["install-source"])
             self.assertEqual(code, 1)
             self.assertEqual((dest / "Runtime" / "UnityBridge.cs").read_text(), "OLD")
+    def test_import_argv_excludes_reserved_flags(self):
+        """unity run argv for import/compile must not forward -batchmode/-quit after --."""
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            dest = proj / "Assets" / "UnitySkills"
+            (dest / "Runtime").mkdir(parents=True)
+            (dest / "Runtime" / "UnityBridge.cs").write_text("OLD")
+            pl._write_owner_marker(dest)
+            staged = self._staged(fd)
+            prior = {
+                "lock": {"sha256": pl.sha256_file(proj / "Packages" / "packages-lock.json")},
+                "managed": {
+                    "Assets/UnitySkills/Runtime/UnityBridge.cs": pl.sha256_file(dest / "Runtime" / "UnityBridge.cs"),
+                    "Assets/UnitySkills/.unity-skills-owner": pl.sha256_file(dest / ".unity-skills-owner"),
+                },
+                "unmanaged": {},
+            }
+            prior_path = Path(fd) / "prior.json"
+            pl._write_json(prior_path, prior)
+            captured = {}
+
+            def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+                captured[label] = list(argv)
+                return {"argv": list(argv), "timeout": timeout, "log": str(log_path), "pid": 1, "exit": 0, "timed_out": False, "duration": 0.1}
+
+            with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+                args = self._args(timeout=300, staged=str(staged), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "src-install.json"), refresh=True, unity_cli="unity", prior_receipt=str(prior_path), audit=str(Path(fd) / "audit.json"))
+                code = pl.cmd_install_source(args, ["install-source"])
+            self.assertEqual(code, 0)
+            iargv = captured["install-source-import"]
+            self.assertNotIn("-batchmode", iargv)
+            self.assertNotIn("-quit", iargv)
+            self.assertNotIn("--", iargv)
+            self.assertEqual(iargv[-2:], ["run", str(proj.resolve())])
 
 
 class TestProbe(unittest.TestCase):

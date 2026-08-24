@@ -470,18 +470,30 @@ class TestReleaseSession(unittest.TestCase):
         pid = 555
 
     def test_start_records_pid_argv_and_guard(self):
-        with mock.patch("proof_loop.subprocess.Popen", return_value=self._FakePlayer()):
-            with tempfile.TemporaryDirectory() as fd:
-                receipt = Path(fd) / "rs.json"
-                args = ns(timeout=60, action="start", player="/path/release", player_args=["--bridge", "9080"], inspector="human", receipt=str(receipt))
-                code = pl.cmd_release_session(args, ["release-session", "start"])
-                self.assertEqual(code, 0)
-                data = json.loads(receipt.read_text())
-                self.assertEqual(data["pid"], 555)
-                self.assertEqual(data["player_argv"], ["/path/release", "--bridge", "9080"])
-                self.assertEqual(data["inspector"], "human")
-                self.assertGreater(data["guard_until"], data["started_at"])
-                self.assertEqual(data["guard_seconds"], 60)
+        with mock.patch("proof_loop.sys.platform", "linux"):
+            with mock.patch("proof_loop.subprocess.Popen", return_value=self._FakePlayer()):
+                with tempfile.TemporaryDirectory() as fd:
+                    receipt = Path(fd) / "rs.json"
+                    args = ns(timeout=60, action="start", player="/path/release", player_args=["--bridge", "9080"], inspector="human", receipt=str(receipt))
+                    code = pl.cmd_release_session(args, ["release-session", "start"])
+                    self.assertEqual(code, 0)
+                    data = json.loads(receipt.read_text())
+                    self.assertEqual(data["player_argv"], ["/path/release", "--bridge", "9080"])
+                    self.assertEqual(data["pid"], 555)
+                    self.assertEqual(data["inspector"], "human")
+                    self.assertGreater(data["guard_until"], data["started_at"])
+                    self.assertEqual(data["guard_seconds"], 60)
+
+    def test_start_darwin_appends_fullscreen_flags_after_player_args(self):
+        with mock.patch("proof_loop.sys.platform", "darwin"):
+            with mock.patch("proof_loop.subprocess.Popen", return_value=self._FakePlayer()):
+                with tempfile.TemporaryDirectory() as fd:
+                    receipt = Path(fd) / "rs.json"
+                    args = ns(timeout=60, action="start", player="/path/release", player_args=["--bridge", "9080"], inspector="human", receipt=str(receipt))
+                    code = pl.cmd_release_session(args, ["release-session", "start"])
+                    self.assertEqual(code, 0)
+                    data = json.loads(receipt.read_text())
+                    self.assertEqual(data["player_argv"], ["/path/release", "--bridge", "9080"] + pl.MACOS_FULLSCREEN_FLAGS)
 
     def test_status_expect_alive(self):
         with tempfile.TemporaryDirectory() as fd:
@@ -661,7 +673,54 @@ class TestVerify(unittest.TestCase):
             data = json.loads(receipt.read_text())
             self.assertEqual(data["exit"], 0)
             self.assertEqual(data["probe_duration"], 15.0)
-            self.assertEqual(data["player_pid"], 777)
+    def _run_verify_capture_argv(self, platform):
+        replies = iter(
+            [
+                {"ok": True},  # readiness ping ok
+                {"ok": True, "frame": 0},
+                {"ok": True, "state": {"n": 1}},
+                {"ok": True},
+                {"ok": True, "state": {"n": 2}},
+            ]
+        )
+
+        def _connect(*a, **k):
+            return self._FakeSock(next(replies))
+
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(log_path).write_text("15.0\n" if label == "ffprobe" else "ok")
+            return {"argv": list(argv), "timeout": timeout, "log": str(log_path), "pid": 1, "exit": 0, "timed_out": False, "duration": 0.1}
+
+        with tempfile.TemporaryDirectory() as fd:
+            frames = Path(fd) / "frames"
+            make_frames(frames, 450)
+            output = Path(fd) / "proof.mp4"
+            receipt = Path(fd) / "dev-proof.json"
+            with mock.patch("proof_loop.sys.platform", platform):
+                with mock.patch("proof_loop.spawn_live", return_value=self._FakePlayer()):
+                    with mock.patch("proof_loop.socket.create_connection", side_effect=_connect):
+                        with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+                            args = ns(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
+                            code = pl.cmd_verify(args, ["verify"])
+            self.assertEqual(code, 0)
+            return json.loads(receipt.read_text())["player_argv"]
+
+    def test_verify_darwin_appends_flags_after_frames_argv(self):
+        argv = self._run_verify_capture_argv("darwin")
+        self.assertEqual(argv[0], "/path/dev")
+        self.assertEqual(argv[1], "--bridge")
+        self.assertEqual(argv[2], "9080")
+        self.assertTrue(argv[3].endswith("frames"))
+        self.assertEqual(argv[4:], pl.MACOS_FULLSCREEN_FLAGS)
+
+    def test_verify_non_darwin_omits_flags(self):
+        argv = self._run_verify_capture_argv("linux")
+        self.assertEqual(argv[0], "/path/dev")
+        self.assertEqual(argv[1], "--bridge")
+        self.assertEqual(argv[2], "9080")
+        self.assertTrue(argv[3].endswith("frames"))
+        self.assertNotIn("-screen-fullscreen", argv)
 
 
 

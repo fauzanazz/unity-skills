@@ -27,6 +27,9 @@ from pathlib import Path
 MARKER_NAME = ".proof-loop-root"
 LOCK_REL = "Packages/packages-lock.json"
 SOURCE_REPO_ROOT = Path(__file__).resolve().parent.parent
+# macOS 26: the player renders only while its window is unoccluded, so keep it
+# fullscreen so the launch window is not covered -> Metal drawable stays available.
+MACOS_FULLSCREEN_FLAGS = ["-screen-fullscreen", "1", "-screen-width", "1280", "-screen-height", "720"]
 
 # Host -> consumer manifest + skills location (mirrors publish.sh).
 HOSTS = {
@@ -1044,12 +1047,12 @@ def cmd_verify(args, argv):
     rec["output"] = str(output)
     problems = []
 
-    player = spawn_live(
-        [args.development_player, "--bridge", str(args.bridge_port), str(frames_dir)],
-        str(frames_dir.parent / "dev-player.log"),
-    )
+    player_argv = [args.development_player, "--bridge", str(args.bridge_port), str(frames_dir)]
+    if sys.platform == "darwin":
+        player_argv += MACOS_FULLSCREEN_FLAGS
+    player = spawn_live(player_argv, str(frames_dir.parent / "dev-player.log"))
     rec["player_pid"] = player.pid
-    rec["player_argv"] = [args.development_player, "--bridge", str(args.bridge_port), str(frames_dir)]
+    rec["player_argv"] = list(player_argv)
     bridge_budget = max(args.probe_timeout * 4, 30.0)
     wait_start = time.monotonic()
     bridge_ready = _wait_for_bridge("127.0.0.1", args.bridge_port, bridge_budget)
@@ -1121,6 +1124,8 @@ def cmd_release_session(args, argv):
     if action == "start":
         rec = _record_base("release-session/start", argv, timeout)
         child_argv = [args.player] + list(args.player_args)
+        if sys.platform == "darwin":
+            child_argv += MACOS_FULLSCREEN_FLAGS
         player_log = str(Path(receipt_path).with_name("release-session-player.log"))
         player = spawn_live(child_argv, player_log)
         rec.update(

@@ -59,8 +59,10 @@ documentation release this file is part of.
   (0-arg).
 - `40acac5` fix(uni-200): use `ImageConversion.DoesSourceTextureHaveAlpha`
   (superseded by `4c1aff9`; CS0117 in 6000.4.3f1).
-- `123df2b` fix(uni-200): resolve `Debug` ambiguity (CS0104) in UnityBridge via
-  `using Debug = UnityEngine.Debug;`.
+- `ee82b09` UNI-200: state capture resolution/fps explicitly in guide.
+- `236a6bf` UNI-200: hoist bridge driver to a top-level MonoBehaviour.
+- `362733d` UNI-200: Unity guide, Development bridge, proof game, and Editor
+  SceneBuilder.
 
 ## UNI-100 — host publisher and asset skill
 

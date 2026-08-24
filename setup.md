@@ -94,7 +94,7 @@ C# never enters `Assets/` before the package lock exists:
    import/compile (exercised: 0 CS errors at tip `206ead6`).
 4. **Generate / validate / build** — `SceneBuilder.Generate` (12.25 s, exit 0),
    `SceneBuilder.Validate` (5.22 s, exit 0: 1 PNG, 0 GLB), Development build
-   (75.7 s, exit 0) and release build (37.8 s, exit 0) for
+   (27.062 s, exit 0) and release build (19.458 s, exit 0) for
    `StandaloneOSX`.
 5. **Prove / watch / interact** — `verify` (450 frames + 15 s video), human
    watch-back, `release-session` interaction with bridge-refusal probe.

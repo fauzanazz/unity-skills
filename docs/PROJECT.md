@@ -114,7 +114,7 @@ come from the receipts, not from memory.
   the paid asset — **0 paid API calls executed**; procedural stdlib PNG
   placeholder (`procedural_coin.py`, 256x256 RGBA) used as `proof.png`.
 - Generate PASS (12.25 s), Validate PASS (5.22 s, 1 PNG / 0 GLB), Development
-  build PASS (75.7 s), release build PASS (37.8 s).
+  build PASS (27.062 s), release build PASS (19.458 s).
 - Verify PASS: ping-wait 4.582 s, `bridge_ready` true; probes
   ping(ok) → state(`proof_action` false, position (0.00, 0.12, 0.00),
   held 0) → action(ok) → state(`proof_action` true, position (0.00, 0.21,
@@ -123,10 +123,34 @@ come from the receipts, not from memory.
 - Frames: exactly 450 contiguous `frame000000`…`frame000449`, 1280x720.
 - Video: `proof.mp4` = `proof-manual.mp4`, 15.000 s, H.264/YUV420p, sha256
   `d5ee8a8846f633f019a798a9da55720a1e95ba29a0dfd93ccda4b0c13eb3b8de`.
-- Release session: PID `76476`, fullscreen 1280x720, launched with
-  `--bridge 65312` (refused — release build has no listener); `status`
-  alive; `probe --expect-refused` result `refused` inside the PID lifetime
-  (overlap true); `stop` terminated only PID `76476`.
+### Exercised command forms (from the receipts)
+
+The accepted run exercised these exact argv forms (see
+`generate.log.record.json`, `validate.log.record.json`,
+`build-development.log.record.json`, `build-release.log.record.json`).
+Generate/validate use `run <project> -- -executeMethod <M>` — the method flag
+comes **after** `--`, and no `-batchmode`/`-quit` is forwarded:
+
+```bash
+"$UNITY_CLI" --no-banner --non-interactive run "$UNITY_PROJECT" -- \
+  -executeMethod UnitySkills.Editor.SceneBuilder.Generate   # 12.25 s, exit 0
+"$UNITY_CLI" --no-banner --non-interactive run "$UNITY_PROJECT" -- \
+  -executeMethod UnitySkills.Editor.SceneBuilder.Validate   # 5.22 s, exit 0
+```
+
+The exercised build argv carries an `--args "-o <path>"` tail after `-o <path>`
+(the single-element `--args` value is what the build entry point reads):
+
+```bash
+"$UNITY_CLI" --no-banner --non-interactive build "$UNITY_PROJECT" \
+  --target StandaloneOSX \
+  --execute-method UnitySkills.Editor.SceneBuilder.BuildDevelopment \
+  -o "$RUN_ROOT/build-development" --args "-o $RUN_ROOT/build-development" \
+  # 27.062 s, exit 0
+"$UNITY_CLI" --no-banner --non-interactive build "$UNITY_PROJECT" \
+  --target StandaloneOSX \
+  --execute-method UnitySkills.Editor.SceneBuilder.BuildRelease \
+```
 
 ### Human gates
 

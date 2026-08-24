@@ -64,7 +64,7 @@ verify the artifacts you asked for:
 Client example:
 
 ```bash
-printf '{"cmd":"ping"}\n' | nc -w 2 127.0.0.1 9080
+printf '{"cmd":"ping"}\n' | nc -w 2 127.0.0.1 65312
 ```
 
 Connection refused means the player is not running with `--bridge`.

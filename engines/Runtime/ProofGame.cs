@@ -1,4 +1,7 @@
+using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 
 namespace UnitySkills
@@ -26,6 +29,12 @@ namespace UnitySkills
         private Vector3 _startPos;
         private float _phase;
         private Renderer _renderer;
+#if DEVELOPMENT_BUILD || UNITY_EDITOR
+        private const int CaptureFrameCount = 450;
+        private string _captureDir;
+        private int _captureCount;
+        private bool _captureStarted;
+#endif
 
         private void Start()
         {
@@ -34,6 +43,18 @@ namespace UnitySkills
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
             UnityBridge.SetStateProvider(BuildState);
             UnityBridge.ActionChanged += OnActionChanged;
+            var argv = Environment.GetCommandLineArgs();
+            int bridgeIdx = Array.IndexOf(argv, "--bridge");
+            if (bridgeIdx >= 0 && bridgeIdx + 2 < argv.Length)
+            {
+                _captureDir = argv[bridgeIdx + 2];
+                if (!string.IsNullOrEmpty(_captureDir))
+                {
+                    Directory.CreateDirectory(_captureDir);
+                    Screen.SetResolution(1280, 720, false);
+                    Time.captureFramerate = 30;
+                }
+            }
 #endif
         }
 
@@ -69,6 +90,11 @@ namespace UnitySkills
         private void OnActionChanged(string name, bool pressed)
         {
             if (name != ProofActionName) return;
+            if (pressed && !_captureStarted && !string.IsNullOrEmpty(_captureDir))
+            {
+                _captureStarted = true;
+                StartCoroutine(CaptureFrames());
+            }
             // The visible colour/rotation swap already responds to the edge; logging makes
             // the ActionChanged seam observable for the proof driver.
             Debug.Log("[ProofGame] action '" + name + "' " + (pressed ? "pressed" : "released"));
@@ -82,6 +108,23 @@ namespace UnitySkills
                 { "phase", _phase },
                 { "position", transform.position.ToString("F2") },
             };
+        }
+
+        private System.Collections.IEnumerator CaptureFrames()
+        {
+            while (_captureCount < CaptureFrameCount)
+            {
+                yield return new WaitForEndOfFrame();
+                Texture2D shot = ScreenCapture.CaptureScreenshotAsTexture();
+                if (shot != null)
+                {
+                    byte[] png = shot.EncodeToPNG();
+                    File.WriteAllBytes(Path.Combine(_captureDir, "frame" + _captureCount.ToString("D6") + ".png"), png);
+                    Destroy(shot);
+                    _captureCount++;
+                }
+            }
+            Application.Quit();
         }
 #endif
     }

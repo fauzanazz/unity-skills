@@ -981,6 +981,29 @@ def _parse_duration(log_path):
     return None
 
 
+BRIDGE_READY_INTERVAL = 0.25
+BRIDGE_READY_CONNECT_TIMEOUT = 0.5
+
+
+def _wait_for_bridge(host, port, budget_seconds, interval=BRIDGE_READY_INTERVAL):
+    """Poll the bridge port until it opens or the budget expires.
+
+    Returns True when the port accepted a connection within the budget; False
+    when the budget expired with the port still unopened. Each poll uses a
+    short connect timeout so the wait never hangs indefinitely.
+    """
+    deadline = time.monotonic() + budget_seconds
+    while True:
+        try:
+            with socket.create_connection((host, port), timeout=BRIDGE_READY_CONNECT_TIMEOUT):
+                return True
+        except (OSError, ValueError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(interval)
+
+
 def _drive_probes(probe_timeout, bridge_port):
     commands = [
         ("ping", {"cmd": "ping"}),
@@ -1019,6 +1042,11 @@ def cmd_verify(args, argv):
     )
     rec["player_pid"] = player.pid
     rec["player_argv"] = [args.development_player, "--bridge", str(args.bridge_port), str(frames_dir)]
+    bridge_budget = max(args.probe_timeout * 4, 30.0)
+    wait_start = time.monotonic()
+    bridge_ready = _wait_for_bridge("127.0.0.1", args.bridge_port, bridge_budget)
+    rec["bridge_wait_seconds"] = _elapsed(wait_start)
+    rec["bridge_ready"] = bridge_ready
 
     replies = _drive_probes(args.probe_timeout, args.bridge_port)
     rec["probes"] = [{"cmd": label, "reply": reply, "ok": reply.get("ok") is True} for label, reply in replies]

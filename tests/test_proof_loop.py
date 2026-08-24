@@ -628,6 +628,7 @@ class TestVerify(unittest.TestCase):
     def test_verify_chain_passes_with_mocks(self):
         replies = iter(
             [
+                {},  # readiness wait (bridge ready poll socket reply is never read)
                 {"ok": True, "frame": 0},
                 {"ok": True, "state": {"n": 1}},
                 {"ok": True},
@@ -1317,6 +1318,7 @@ class TestVerifyExtra(unittest.TestCase):
     def test_player_timeout_sets_124_and_kills(self):
         killed = []
         replies = iter([
+            {},  # readiness wait (bridge ready poll socket reply is never read)
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1339,6 +1341,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_ffmpeg_encode_failure(self):
         replies = iter([
+            {},  # readiness wait (bridge ready poll socket reply is never read)
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1351,6 +1354,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_ffprobe_duration_missing(self):
         replies = iter([
+            {},  # readiness wait (bridge ready poll socket reply is never read)
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1363,6 +1367,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_ffprobe_duration_off(self):
         replies = iter([
+            {},  # readiness wait (bridge ready poll socket reply is never read)
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1375,6 +1380,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_action_no_state_change(self):
         replies = iter([
+            {},  # readiness wait (bridge ready poll socket reply is never read)
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1384,6 +1390,74 @@ class TestVerifyExtra(unittest.TestCase):
             code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffprobe_duration="15.0\n"))
             self.assertEqual(code, 2)
             self.assertTrue(any("action did not change" in e for e in data["errors"]))
+    def test_verify_waits_for_bridge_and_records_wait(self):
+        replies = iter([
+            {},  # readiness wait successful poll socket (reply never read)
+            {"ok": True, "frame": 0},
+            {"ok": True, "state": {"n": 1}},
+            {"ok": True},
+            {"ok": True, "state": {"n": 2}},
+        ])
+        connect_timeouts = []
+
+        def fake_connect(*a, **k):
+            connect_timeouts.append(k.get("timeout"))
+            if len(connect_timeouts) == 1:
+                raise ConnectionRefusedError("bridge not up yet")
+            return self._FakeSock(next(replies))
+
+        with tempfile.TemporaryDirectory() as fd:
+            frames = Path(fd) / "frames"
+            make_frames(frames, 450)
+            output = Path(fd) / "proof.mp4"
+            receipt = Path(fd) / "dev-proof.json"
+            with mock.patch("proof_loop.spawn_live", return_value=TestVerify._FakePlayer()):
+                with mock.patch("proof_loop.socket.create_connection", side_effect=fake_connect):
+                    with mock.patch("proof_loop.run_bounded", side_effect=self._fake_run()):
+                        args = ns(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
+                        code = pl.cmd_verify(args, ["verify"])
+            data = json.loads(receipt.read_text())
+            self.assertEqual(code, 0)
+            self.assertEqual(data["exit"], 0)
+            self.assertTrue(data["bridge_ready"])
+            self.assertGreater(data["bridge_wait_seconds"], 0.0)
+            self.assertEqual(len(data["probes"]), 4)
+            self.assertEqual(len(connect_timeouts), 6)
+            self.assertEqual(connect_timeouts[0], pl.BRIDGE_READY_CONNECT_TIMEOUT)
+
+
+class TestVerifyBridgeWait(unittest.TestCase):
+    def test_wait_opens_returns_true(self):
+        with mock.patch("proof_loop.socket.create_connection", return_value=mock.MagicMock()) as conn:
+            ready = pl._wait_for_bridge("127.0.0.1", 9080, 30.0)
+        self.assertTrue(ready)
+        self.assertEqual(conn.call_count, 1)
+
+    def test_wait_never_opens_is_bounded(self):
+        with mock.patch("proof_loop.socket.create_connection", side_effect=ConnectionRefusedError("refused")):
+            start = time.monotonic()
+            ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
+            dt = time.monotonic() - start
+        self.assertFalse(ready)
+        self.assertLessEqual(dt, 1.0 + 0.3)
+
+    def test_wait_interval_and_connect_timeout_bounded(self):
+        connect_timeouts = []
+
+        def refused(*a, **k):
+            connect_timeouts.append(k.get("timeout"))
+            raise ConnectionRefusedError("refused")
+
+        sleeps = []
+        with mock.patch("proof_loop.socket.create_connection", side_effect=refused):
+            with mock.patch.object(pl.time, "sleep", side_effect=lambda s: sleeps.append(s)):
+                with mock.patch.object(pl.time, "monotonic", side_effect=[0.0, 0.0, 0.25, 0.5, 1.0]):
+                    ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
+        self.assertFalse(ready)
+        self.assertEqual(len(connect_timeouts), 4)
+        self.assertTrue(all(t == pl.BRIDGE_READY_CONNECT_TIMEOUT for t in connect_timeouts))
+        self.assertLessEqual(pl.BRIDGE_READY_CONNECT_TIMEOUT, 1.0)
+        self.assertEqual(sleeps, [0.25, 0.25, 0.25])
 
 
 class TestReleaseSessionExtra(unittest.TestCase):

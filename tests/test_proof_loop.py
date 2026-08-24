@@ -485,6 +485,28 @@ class TestPublishSmoke(unittest.TestCase):
                 self.assertTrue((root / "claude" / ".unity-skills-publish.json").exists())
                 self.assertTrue((root / "omp" / ".unity-skills-publish.json").exists())
 
+    def test_smoke_ignores_guide_guards(self):
+        def fake(argv, timeout, log_path, cwd=None, label="command"):
+            agent = argv[argv.index("--agent") + 1]
+            out = Path(argv[argv.index("--out") + 1])
+            make_host_layout(out, agent)
+            (out / "unity.md").write_text(
+                "BIND: ${UNITY_CLI:?set UNITY_CLI}\n"
+                "BIND: ${RUN_ROOT:?set RUN_ROOT}\n"
+                "Scan for unresolved `${...}` tokens.\n"
+            )
+            receipt = out / ".unity-skills-publish.json"
+            d = json.loads(receipt.read_text())
+            d["managed"]["unity.md"] = pl.sha256_file(out / "unity.md")
+            pl._write_json(receipt, d)
+            return _ok_run(argv=list(argv), log=str(log_path))
+
+        with mock.patch("proof_loop.run_bounded", side_effect=fake):
+            with tempfile.TemporaryDirectory() as fd:
+                root = Path(fd) / "smoke"
+                args = ns(timeout=300, per_publish_timeout=60, publisher="./publish.sh", root=str(root))
+                self.assertEqual(pl.cmd_publish_smoke(args, ["publish-smoke"]), 0)
+
 
 class TestVerifyHelpers(unittest.TestCase):
     def test_frame_inventory_ok(self):
@@ -1306,6 +1328,34 @@ class TestPublishSmokeExtra(unittest.TestCase):
             errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
             self.assertTrue(any("managed path missing" in e for e in errors))
             self.assertTrue(any("unresolved token" in e for e in errors))
+
+    def test_validate_host_ignores_guide_guards_and_prose(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = self._validate_target(fd)
+            (t / "unity.md").write_text(
+                "BIND: ${UNITY_CLI:?set UNITY_CLI}\n"
+                "BIND: ${RUN_ROOT:?set RUN_ROOT}\n"
+                "Scan for unresolved `${...}` tokens.\n"
+            )
+            receipt = t / ".unity-skills-publish.json"
+            d = json.loads(receipt.read_text())
+            d["managed"]["unity.md"] = pl.sha256_file(t / "unity.md")
+            pl._write_json(receipt, d)
+            errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
+            self.assertFalse(any("unresolved token" in e for e in errors))
+
+    def test_validate_host_flags_unresolved_token_in_rendered_doc(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = self._validate_target(fd)
+            skill = t / pl.HOSTS["claude"]["skills_dir"] / "asset-gen" / "SKILL.md"
+            skill.write_text("Use ${MISSING_TOKEN} here.\n")
+            receipt = t / ".unity-skills-publish.json"
+            d = json.loads(receipt.read_text())
+            d["managed"][str(skill.relative_to(t))] = pl.sha256_file(skill)
+            pl._write_json(receipt, d)
+            errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
+            self.assertTrue(any("unresolved token" in e for e in errors))
+
     def test_validate_host_managed_empty(self):
         with tempfile.TemporaryDirectory() as fd:
             t = self._validate_target(fd)

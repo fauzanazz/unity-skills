@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -105,6 +106,22 @@ def _strict_descendant(child, parent):
         return str(rel) != "."
     except (ValueError, OSError):
         return False
+
+
+def _has_unresolved_token(text):
+    """True when text contains a genuinely unresolved `${...}` placeholder.
+
+    Shell-parameter guards (`${VAR:?message}`) and the doc-literal `${...}`
+    in the verbatim guide are intentional shell syntax, not unresolved tokens.
+    Any other `${...}` — a bare `${IDENTIFIER}` left unsubstituted in a
+    rendered doc — is unresolved.
+    """
+    for m in re.finditer(r"\$\{([^{}]*)\}", text):
+        inner = m.group(1)
+        if inner == "..." or re.match(r"[A-Za-z_][A-Za-z0-9_]*:", inner):
+            continue
+        return True
+    return False
 
 
 def _record_base(record_type, argv, timeout):
@@ -399,7 +416,7 @@ def _validate_host(target, cfg, host):
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            if "${" in text:
+            if _has_unresolved_token(text):
                 errors.append("unresolved token in %s" % rel)
     return errors
 

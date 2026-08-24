@@ -58,7 +58,7 @@ documentation release this file is part of.
   `AssetImporter.GetAtPath` → `TextureImporter.DoesSourceTextureHaveAlpha`
   (0-arg).
 - `40acac5` fix(uni-200): use `ImageConversion.DoesSourceTextureHaveAlpha`
-  (superseded by `4c1aff9`; CS0117 in 6000.4.3f1).
+  (superseded by `4c1aff9`; CS1501 in 6000.4.3f1).
 - `ee82b09` UNI-200: state capture resolution/fps explicitly in guide.
 - `236a6bf` UNI-200: hoist bridge driver to a top-level MonoBehaviour.
 - `362733d` UNI-200: Unity guide, Development bridge, proof game, and Editor

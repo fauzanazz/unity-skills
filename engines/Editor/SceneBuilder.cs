@@ -101,7 +101,8 @@ namespace UnitySkills.Editor
                 throw new BuildFailedException("SceneBuilder.Validate: PNG import failed (null Texture2D): " + assetPath);
             if (tex.width < 16 || tex.height < 16)
                 throw new BuildFailedException("SceneBuilder.Validate: PNG dimensions too small " + tex.width + "x" + tex.height + ": " + assetPath);
-            if (!ImageConversion.DoesSourceTextureHaveAlpha(tex))
+            var importer = AssetImporter.GetAtPath(assetPath) as TextureImporter;
+            if (importer == null || !importer.DoesSourceTextureHaveAlpha())
                 throw new BuildFailedException("SceneBuilder.Validate: PNG has no alpha channel: " + assetPath);
         }
 

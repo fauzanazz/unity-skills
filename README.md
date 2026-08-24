@@ -1,0 +1,85 @@
+# unity-skills
+
+Standalone Unity source repository for a description-to-running-game workflow:
+an agentic skill that creates a disposable Unity project, publishes the runtime
+payload into it, locks packages, installs C#, imports and compiles, generates
+an approved asset, builds a Development and a release player, proves the game
+runs through a loopback bridge, captures a deterministic video proof, and lets
+a named human inspector watch it back at 1x.
+
+This repository is the Unity sibling of the Godot skills repo. It is a **source
+repo**: it publishes thin payloads (agent manifests, the `asset-gen` skill, the
+engine guide, the Development bridge and Editor build scripts) into a **consumer
+Unity project** that lives outside this repo. It is not itself a Unity project
+root, and it contains no `ProjectSettings/` or `Assets/` tree of its own.
+
+## What is in here
+
+| Path | Contents |
+|------|----------|
+| `engines/unity.md` | Canonical engine guide: project shape, BIND-ENV, the Development loopback bridge, Generate/Validate, the full feedback loop |
+| `engines/Runtime/` | Development-only loopback bridge (`UnityBridge.cs`) and proof game (`ProofGame.cs`), with `UnityBridge.asmdef` |
+| `engines/Editor/` | Batch-mode scene/prefab generator and player builders (`SceneBuilder.cs`), with `UnitySkills.Editor.asmdef` |
+| `publish.sh` | Non-destructive four-host publisher (`--agent claude\|codex\|opencode\|omp`) |
+| `prompts/runtime.md` | Rendered per-host agent manifest (published as `CLAUDE.md` / `AGENTS.md`) |
+| `asset-gen/` | Paid image/GLB/video asset-generation skill (published per host under `.claude/skills/`, `.agents/skills/`, `.opencode/skills/`, `.omp/skills/`) |
+| `scripts/proof_loop.py` | Finite-time runner: `init`, `command`, `publish-smoke`, `packages`, `install-source`, `probe`, `verify`, `release-session`, `cleanup` (Python stdlib only) |
+| `scripts/render_dir.py`, `scripts/generate_codex_metadata.py` | Publisher render helpers |
+| `tests/test_proof_loop.py` | Focused stdlib tests for the runner |
+
+## Feature summary
+
+- **Unity-only.** No engine matrix, no Godot migration paths. Everything runs
+  through the standalone `unity` CLI with `--no-banner --non-interactive`.
+- **Environment binding, not hard-coding.** The `unity` CLI, installed Editor
+  version/architecture, disposable project path, project template, build target,
+  package versions, player executables, and `ffmpeg`/`ffprobe` are resolved by
+  `BIND-ENV` into `$RUN_ROOT/environment.txt` — never baked into repository
+  content.
+- **Connected bootstrap order.** Publish one host → lock packages → install
+  source into `Assets/UnitySkills` → import/compile → generate/validate →
+  build Development + release → probe → capture 450 frames → encode → human
+  watch-back → release interaction with bridge refusal → iterate.
+- **Package-first.** C# lands in `Assets/` only after the package lock exists.
+- **Proven, not claimed.** Every step records receipts under `$RUN_ROOT`; the
+  proof must show a visible state change and a readable 15-second video before
+  a human inspector accepts it.
+- **Quirk tolerance.** Non-blocking visual/gameplay quirks may ship when the
+  player stays usable and the watch-back loop makes them visible. Setup
+  failures, unapproved paid generation, bridge exposure, data loss, and
+  unusable proofs remain blocking.
+
+## Getting started
+
+- [`setup.md`](setup.md) — Unity-only standalone setup: four host destinations,
+  environment binding, connected bootstrap order, and the paid-asset approval
+  flow (including the exercised G-COST deviation).
+- [`docs/PROJECT.md`](docs/PROJECT.md) — the feedback loop end to end, receipt
+  layout, and the release record of the accepted proof run.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor rules: exact commands,
+  silent-failure handling, the bridge contract, Generate/Validate + rollback,
+  and quirk policy.
+- [`CHANGELOG.md`](CHANGELOG.md) — per-lane change history (UNI-100, UNI-200,
+  UNI-300, UNI-400).
+
+## Quick reference
+
+The whole loop is driven by `scripts/proof_loop.py`; every command is bounded
+by a finite timeout and never kills a child it did not record:
+
+```text
+init              mark a run root and resolve the environment
+command           run a command with a finite timeout
+publish-smoke     run the four-host publisher smoke
+packages          atomically add packages and require the lock
+install-source    install staged source into Assets/UnitySkills
+probe             open a bounded loopback connection and expect/refuse
+verify            drive Development proof and require 450 frames and a ~15s video
+release-session   recorded live release player session
+cleanup           bounded run-owned cleanup
+```
+
+The Development bridge speaks one newline-delimited JSON command per connection
+(`ping`, `state`, `action`) over `127.0.0.1` and is compiled only under
+`DEVELOPMENT_BUILD || UNITY_EDITOR` with `--bridge <port>` — a release player
+has no listener, which the proof loop proves with a refusal probe.

@@ -46,3 +46,7 @@
 # --- OS / editor noise ---
 .DS_Store
 Thumbs.db
+
+# --- Python bytecode (runner test runs leave these behind) ---
+__pycache__/
+*.pyc

@@ -628,7 +628,7 @@ class TestVerify(unittest.TestCase):
     def test_verify_chain_passes_with_mocks(self):
         replies = iter(
             [
-                {},  # readiness wait (bridge ready poll socket reply is never read)
+                {"ok": True},  # readiness ping ok 
                 {"ok": True, "frame": 0},
                 {"ok": True, "state": {"n": 1}},
                 {"ok": True},
@@ -1318,7 +1318,7 @@ class TestVerifyExtra(unittest.TestCase):
     def test_player_timeout_sets_124_and_kills(self):
         killed = []
         replies = iter([
-            {},  # readiness wait (bridge ready poll socket reply is never read)
+            {"ok": True},  # readiness ping ok 
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1341,7 +1341,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_ffmpeg_encode_failure(self):
         replies = iter([
-            {},  # readiness wait (bridge ready poll socket reply is never read)
+            {"ok": True},  # readiness ping ok 
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1354,7 +1354,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_ffprobe_duration_missing(self):
         replies = iter([
-            {},  # readiness wait (bridge ready poll socket reply is never read)
+            {"ok": True},  # readiness ping ok 
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1367,7 +1367,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_ffprobe_duration_off(self):
         replies = iter([
-            {},  # readiness wait (bridge ready poll socket reply is never read)
+            {"ok": True},  # readiness ping ok 
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1380,7 +1380,7 @@ class TestVerifyExtra(unittest.TestCase):
 
     def test_action_no_state_change(self):
         replies = iter([
-            {},  # readiness wait (bridge ready poll socket reply is never read)
+            {"ok": True},  # readiness ping ok 
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1392,7 +1392,7 @@ class TestVerifyExtra(unittest.TestCase):
             self.assertTrue(any("action did not change" in e for e in data["errors"]))
     def test_verify_waits_for_bridge_and_records_wait(self):
         replies = iter([
-            {},  # readiness wait successful poll socket (reply never read)
+            {"ok": True},  # readiness ping ok 
             {"ok": True, "frame": 0},
             {"ok": True, "state": {"n": 1}},
             {"ok": True},
@@ -1420,18 +1420,80 @@ class TestVerifyExtra(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(data["exit"], 0)
             self.assertTrue(data["bridge_ready"])
-            self.assertGreater(data["bridge_wait_seconds"], 0.0)
+            self.assertGreater(data["ping_wait_seconds"], 0.0)
             self.assertEqual(len(data["probes"]), 4)
             self.assertEqual(len(connect_timeouts), 6)
             self.assertEqual(connect_timeouts[0], pl.BRIDGE_READY_CONNECT_TIMEOUT)
 
 
 class TestVerifyBridgeWait(unittest.TestCase):
-    def test_wait_opens_returns_true(self):
-        with mock.patch("proof_loop.socket.create_connection", return_value=mock.MagicMock()) as conn:
+    class _Sock:
+        def __init__(self, reply=None, raw=None):
+            self.reply = reply
+            self.raw = raw
+            self.sent = []
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.closed = True
+            return False
+
+        def sendall(self, b):
+            self.sent.append(b)
+
+        def settimeout(self, t):
+            pass
+
+        def recv(self, n):
+            if self.raw is not None:
+                return self.raw
+            return (json.dumps(self.reply) + "\n").encode()
+
+    def test_ping_ok_returns_true_and_sends_ping_closes_socket(self):
+        with mock.patch("proof_loop.socket.create_connection", return_value=self._Sock({"ok": True})) as conn:
             ready = pl._wait_for_bridge("127.0.0.1", 9080, 30.0)
+        sock = conn.return_value
         self.assertTrue(ready)
-        self.assertEqual(conn.call_count, 1)
+        self.assertTrue(sock.closed)
+        self.assertEqual(sock.sent, [b'{"cmd":"ping"}\n'])
+
+    def test_bad_reply_retries_until_budget_bounded_false(self):
+        def bad(*a, **k):
+            return self._Sock({"ok": False})
+
+        with mock.patch("proof_loop.socket.create_connection", side_effect=bad):
+            with mock.patch.object(pl.time, "monotonic", side_effect=[0.0, 0.0, 0.25, 0.5, 0.75, 1.0]):
+                with mock.patch.object(pl.time, "sleep"):
+                    ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
+        self.assertFalse(ready)
+
+    def test_unparseable_reply_retries_until_budget_bounded_false(self):
+        def gibberish(*a, **k):
+            return self._Sock(raw=b"not-json\n")
+
+        with mock.patch("proof_loop.socket.create_connection", side_effect=gibberish):
+            with mock.patch.object(pl.time, "monotonic", side_effect=[0.0, 0.0, 0.25, 0.5, 0.75, 1.0]):
+                with mock.patch.object(pl.time, "sleep"):
+                    ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
+        self.assertFalse(ready)
+
+    def test_refused_retries_and_now_ok_returns_true(self):
+        calls = {"n": 0}
+
+        def refusethenok(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise ConnectionRefusedError("refused")
+            return self._Sock({"ok": True})
+
+        with mock.patch("proof_loop.socket.create_connection", side_effect=refusethenok):
+            with mock.patch.object(pl.time, "sleep"):
+                ready = pl._wait_for_bridge("127.0.0.1", 9080, 30.0)
+        self.assertTrue(ready)
+        self.assertEqual(calls["n"], 2)
 
     def test_wait_never_opens_is_bounded(self):
         with mock.patch("proof_loop.socket.create_connection", side_effect=ConnectionRefusedError("refused")):

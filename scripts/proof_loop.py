@@ -986,17 +986,25 @@ BRIDGE_READY_CONNECT_TIMEOUT = 0.5
 
 
 def _wait_for_bridge(host, port, budget_seconds, interval=BRIDGE_READY_INTERVAL):
-    """Poll the bridge port until it opens or the budget expires.
+    """Bounded ping round-trip bridge readiness check.
 
-    Returns True when the port accepted a connection within the budget; False
-    when the budget expired with the port still unopened. Each poll uses a
-    short connect timeout so the wait never hangs indefinitely.
+    Connect, send a ping command, read the response line, and require an
+    ``ok`` reply. Returns True only on an ok reply; the completed ping request
+    frees the bridge's single-client slot cleanly, so later probes are
+    unaffected. Returns False when the budget expires without an ok reply.
+    Connection-refused / socket.timeout / OSError / unparseable replies are
+    retried at ~interval until the overall budget. Each attempt is bounded by a
+    short connect and read timeout so the wait never hangs indefinitely.
     """
     deadline = time.monotonic() + budget_seconds
     while True:
         try:
-            with socket.create_connection((host, port), timeout=BRIDGE_READY_CONNECT_TIMEOUT):
-                return True
+            with socket.create_connection((host, port), timeout=BRIDGE_READY_CONNECT_TIMEOUT) as s:
+                s.sendall(b'{"cmd":"ping"}\n')
+                data = _recv_line(s, BRIDGE_READY_CONNECT_TIMEOUT)
+                reply = json.loads(data.decode("utf-8"))
+                if reply.get("ok") is True:
+                    return True
         except (OSError, ValueError):
             pass
         if time.monotonic() >= deadline:
@@ -1045,7 +1053,7 @@ def cmd_verify(args, argv):
     bridge_budget = max(args.probe_timeout * 4, 30.0)
     wait_start = time.monotonic()
     bridge_ready = _wait_for_bridge("127.0.0.1", args.bridge_port, bridge_budget)
-    rec["bridge_wait_seconds"] = _elapsed(wait_start)
+    rec["ping_wait_seconds"] = _elapsed(wait_start)
     rec["bridge_ready"] = bridge_ready
 
     replies = _drive_probes(args.probe_timeout, args.bridge_port)

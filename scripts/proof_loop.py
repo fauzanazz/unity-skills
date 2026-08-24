@@ -657,6 +657,20 @@ def _write_owner_marker(dest):
     _write_json(Path(dest) / ".unity-skills-owner", {"version": 1, "engine": "unity", "managed": True})
 
 
+def _refresh_backup_path(project):
+    """Return the pre-import refresh backup path for Assets/UnitySkills.
+
+    The backup MUST live fully OUTSIDE the Unity project root. Unity 6000
+    imports every directory under the project root (not only Assets/), so a
+    backup at project/UnitySkills.__backup__ is imported by the import gate and
+    its Runtime/Editor asmdefs collide with the promoted source (duplicate
+    assembly names). A sibling of the project root directory is the placement
+    Unity never scans.
+    """
+    proj = Path(project).resolve()
+    return proj.parent / (proj.name + ".UnitySkills.__backup__")
+
+
 def _install_source_refresh(args, argv, rec, start, project, staged, lock_path, receipt_path):
     timeout = args.timeout
     prior_receipt = Path(args.prior_receipt)
@@ -704,11 +718,22 @@ def _install_source_refresh(args, argv, rec, start, project, staged, lock_path, 
         return 2
 
     staging = project / "Assets" / "UnitySkills.__staging__"
-    # The backup must sit OUTSIDE Assets/ (sibling of Assets/, under the project
-    # root): Unity's import gate scans Assets/ and would otherwise import the
-    # old Runtime/Editor asmdefs and collide with the promoted source
-    # (duplicate assembly names). A child of the project root is never imported.
-    backup = project / "UnitySkills.__backup__"
+    # The refresh backup MUST live fully OUTSIDE the Unity project root. Unity
+    # 6000 imports every directory under the project root (not only Assets/), so
+    # a backup at project/UnitySkills.__backup__ is imported by the import gate
+    # and its Runtime/Editor asmdefs collide with the promoted source (duplicate
+    # assembly names). A sibling of the project root dir is never imported.
+    backup = _refresh_backup_path(project)
+    # Defensive guard: never place the backup under the Unity project root. If
+    # the computed backup resolves inside (or equal to) the project, fail closed
+    # rather than create an import-visible backup that collides with the
+    # promoted source.
+    if backup == project or _strict_descendant(backup, project):
+        rec["errors"] = ["refresh backup path must be outside the Unity project root: %s" % backup]
+        rec["exit"] = 2
+        rec["duration"] = _elapsed(start)
+        print(json.dumps(rec))
+        return 2
     if staging.exists():
         shutil.rmtree(staging)
     if backup.exists():

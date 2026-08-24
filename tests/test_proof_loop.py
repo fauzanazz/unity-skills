@@ -1014,7 +1014,7 @@ class TestInstallRefresh(unittest.TestCase):
             lock = proj / "Packages" / "packages-lock.json"
             dest = self._dest(proj, old="OLD")
             (proj / "Assets" / "UnitySkills.__staging__").mkdir(parents=True)
-            (proj / "UnitySkills.__backup__").mkdir(parents=True)
+            pl._refresh_backup_path(proj).mkdir(parents=True)
             prior = Path(fd) / "prior.json"
             pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(lock)}, "managed": {
                 "Assets/UnitySkills/Runtime/UnityBridge.cs": pl.sha256_file(dest / "Runtime" / "UnityBridge.cs"),
@@ -1028,7 +1028,7 @@ class TestInstallRefresh(unittest.TestCase):
                 code = pl.cmd_install_source(args, ["install-source"])
             self.assertEqual(code, 0)
             self.assertEqual((dest / "Runtime" / "UnityBridge.cs").read_text(), "NEW")
-            self.assertFalse((proj / "UnitySkills.__backup__").exists())
+            self.assertFalse(pl._refresh_backup_path(proj).exists())
             self.assertFalse((proj / "Assets" / "UnitySkills.__staging__").exists())
             data = json.loads(receipt.read_text())
             self.assertEqual(data["exit"], 0)
@@ -1048,18 +1048,22 @@ class TestInstallRefresh(unittest.TestCase):
             staged = self._staged(fd, text="NEW")
             receipt = Path(fd) / "src-install.json"
             seen = {}
+            backup = pl._refresh_backup_path(proj)
 
             def import_gate(argv, timeout, log_path, cwd=None, label="command"):
-                # At the import gate the prior tree must live OUTSIDE Assets/,
-                # so Unity's import never sees the old Runtime/Editor asmdefs.
+                # At the import gate NO backup subtree may live under the Unity
+                # project root; the prior tree must be fully OUTSIDE it, so the
+                # import never sees the old Runtime/Editor asmdefs.
                 seen["inside_assets_backup"] = (proj / "Assets" / "UnitySkills.__backup__").exists()
-                seen["outside_backup"] = (proj / "UnitySkills.__backup__").exists()
+                seen["inside_project_backup"] = (proj / "UnitySkills.__backup__").exists()
+                seen["outside_backup"] = backup.exists()
                 seen["outside_backup_old"] = (
-                    (proj / "UnitySkills.__backup__" / "Runtime" / "UnityBridge.cs").read_text()
+                    (backup / "Runtime" / "UnityBridge.cs").read_text()
                     if seen["outside_backup"] else None
                 )
                 seen["staging_exists"] = (proj / "Assets" / "UnitySkills.__staging__").exists()
                 seen["promoted"] = (dest / "Runtime" / "UnityBridge.cs").read_text()
+                seen["dest_entries"] = sorted(p.name for p in dest.iterdir() if p.is_dir())
                 return _ok_run(exit=0)
 
             with mock.patch("proof_loop.run_bounded", side_effect=import_gate):
@@ -1067,10 +1071,13 @@ class TestInstallRefresh(unittest.TestCase):
                 code = pl.cmd_install_source(args, ["install-source"])
             self.assertEqual(code, 0)
             self.assertFalse(seen["inside_assets_backup"])
+            self.assertFalse(seen["inside_project_backup"])
             self.assertTrue(seen["outside_backup"])
             self.assertEqual(seen["outside_backup_old"], "OLD")
             self.assertFalse(seen["staging_exists"])
             self.assertEqual(seen["promoted"], "NEW")
+            self.assertEqual(seen["dest_entries"], ["Editor", "Runtime"])
+            self.assertFalse(pl._refresh_backup_path(proj).exists())
             self.assertFalse((proj / "UnitySkills.__backup__").exists())
 
     def test_refresh_import_failure_restores_prior_tree(self):
@@ -1093,6 +1100,7 @@ class TestInstallRefresh(unittest.TestCase):
             self.assertTrue((dest / ".unity-skills-owner").exists())
             self.assertFalse((proj / "UnitySkills.__backup__").exists())
             self.assertFalse((proj / "Assets" / "UnitySkills.__backup__").exists())
+            self.assertFalse(pl._refresh_backup_path(proj).exists())
             self.assertFalse(receipt.exists())
 
     def test_initial_install_lock_unparseable(self):
@@ -1103,6 +1111,30 @@ class TestInstallRefresh(unittest.TestCase):
             staged = self._staged(fd)
             args = ns(timeout=30, staged=str(staged), project=str(proj), require_lock=str(proj / "Packages" / "packages-lock.json"), receipt=str(Path(fd) / "r.json"), refresh=False, unity_cli=None, prior_receipt=None, audit=None)
             self.assertEqual(pl.cmd_install_source(args, ["install-source"]), 2)
+
+    def test_refresh_backup_guard_rejects_inside_project(self):
+        with tempfile.TemporaryDirectory() as fd:
+            proj = self._proj(fd)
+            lock = proj / "Packages" / "packages-lock.json"
+            dest = self._dest(proj, old="OLD")
+            prior = Path(fd) / "prior.json"
+            pl._write_json(prior, {"lock": {"sha256": pl.sha256_file(lock)}, "managed": {
+                "Assets/UnitySkills/Runtime/UnityBridge.cs": pl.sha256_file(dest / "Runtime" / "UnityBridge.cs"),
+                "Assets/UnitySkills/.unity-skills-owner": pl.sha256_file(dest / ".unity-skills-owner"),
+            }, "unmanaged": {}})
+            staged = self._staged(fd, text="NEW")
+            receipt = Path(fd) / "src-install.json"
+            # Force the computed backup inside the project root: the command must
+            # fail closed rather than place an import-visible backup there.
+            forced_backup = proj / "Assets" / "UnitySkills.__backup__"
+            with mock.patch.object(pl, "_refresh_backup_path", return_value=forced_backup):
+                args = self._args(staged=str(staged), project=str(proj), require_lock=str(lock), receipt=str(receipt), prior_receipt=str(prior))
+                code = pl.cmd_install_source(args, ["install-source"])
+            self.assertEqual(code, 2)
+            self.assertFalse(forced_backup.exists())
+            self.assertEqual((dest / "Runtime" / "UnityBridge.cs").read_text(), "OLD")
+            self.assertTrue((dest / ".unity-skills-owner").exists())
+            self.assertFalse(receipt.exists())
 
     def test_list_managed_includes_owner(self):
         with tempfile.TemporaryDirectory() as fd:

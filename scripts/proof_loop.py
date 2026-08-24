@@ -704,7 +704,11 @@ def _install_source_refresh(args, argv, rec, start, project, staged, lock_path, 
         return 2
 
     staging = project / "Assets" / "UnitySkills.__staging__"
-    backup = project / "Assets" / "UnitySkills.__backup__"
+    # The backup must sit OUTSIDE Assets/ (sibling of Assets/, under the project
+    # root): Unity's import gate scans Assets/ and would otherwise import the
+    # old Runtime/Editor asmdefs and collide with the promoted source
+    # (duplicate assembly names). A child of the project root is never imported.
+    backup = project / "UnitySkills.__backup__"
     if staging.exists():
         shutil.rmtree(staging)
     if backup.exists():

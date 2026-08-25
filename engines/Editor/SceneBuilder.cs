@@ -241,6 +241,9 @@ namespace UnitySkills.Editor
             cube.name = "ProofGame";
             cube.transform.position = Vector3.zero;
             cube.AddComponent<UnitySkills.ProofGame>();
+            var pipeline = new GameObject("[ProofPipelineBootstrap]");
+            pipeline.AddComponent<UnitySkills.ProofPipelineBootstrap>();
+
 
             PlaceGeneratedPrefabs();
 

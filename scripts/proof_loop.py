@@ -42,7 +42,10 @@ HOSTS = {
 STAGED_SOURCE_REQUIRED = [
     ".unity-skills/source/Runtime/UnityBridge.cs",
     ".unity-skills/source/Runtime/UnityBridge.asmdef",
+    ".unity-skills/source/Runtime/Pipeline/ProofPipelineBootstrap.cs",
+    ".unity-skills/source/Runtime/Pipeline/ProofPipelineCommands.cs",
     ".unity-skills/source/Runtime/ProofGame.cs",
+    ".unity-skills/source/Runtime/Pipeline/UnitySkills.Pipeline.asmdef",
     ".unity-skills/source/Editor/SceneBuilder.cs",
     ".unity-skills/source/Editor/UnitySkills.Editor.asmdef",
 ]
@@ -621,11 +624,13 @@ def _install_tree(staged, dest_abs, dest_rel):
             continue
         dst = dest_abs / sub
         dst.mkdir(parents=True, exist_ok=True)
-        for f in src.iterdir():
+        for f in src.rglob("*"):
             if f.is_file() and f.suffix != ".pyc":
-                target = dst / f.name
+                rel = f.relative_to(src)
+                target = dst / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, target)
-                managed[str(Path(dest_rel) / sub / f.name)] = sha256_file(target)
+                managed[str(Path(dest_rel) / sub / rel)] = sha256_file(target)
     return managed
 
 
@@ -853,15 +858,139 @@ def _recv_line(sock, timeout):
         if len(buf) > 65536:
             break
     return buf
+PIPELINE_READY_INTERVAL = 0.25
+PIPELINE_COMMAND_TIMEOUT = 5
+
+
+def _runtime_path_for_player(player):
+    path = Path(player).resolve()
+    if sys.platform == "darwin":
+        for parent in (path,) + tuple(path.parents):
+            if parent.suffix.lower() == ".app":
+                return str(parent)
+    return str(path.parent)
+
+
+def _pipeline_command_argv(unity_cli, runtime_path, command, parameters=None):
+    argv = [
+        str(unity_cli),
+        "--no-banner",
+        "--non-interactive",
+        "--json",
+        "command",
+        "--runtime-path",
+        str(runtime_path),
+        command,
+    ]
+    for name, value in (parameters or {}).items():
+        argv.extend(["--" + name, str(value).lower() if isinstance(value, bool) else str(value)])
+    return argv
+
+
+def _pipeline_command(unity_cli, runtime_path, command, parameters, timeout, log_path):
+    run = run_bounded(
+        _pipeline_command_argv(unity_cli, runtime_path, command, parameters),
+        timeout,
+        log_path,
+        label="pipeline-command",
+    )
+    return run, _load_json(log_path)
+
+
+def _pipeline_ok(payload):
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return False
+    data = payload.get("data")
+    return isinstance(data, dict) and data.get("success") is True
+
+
+def _pipeline_result(payload):
+    data = payload.get("data") if isinstance(payload, dict) else None
+    return data.get("result") if isinstance(data, dict) else None
+
+
+def _pipeline_error_text(payload):
+    if not isinstance(payload, dict):
+        return ""
+    errors = payload.get("errors") or []
+    return "; ".join(
+        item.get("message", str(item)) if isinstance(item, dict) else str(item)
+        for item in errors
+    )
+
+
+def _pipeline_instance_missing(payload):
+    text = _pipeline_error_text(payload).lower()
+    return "no pipeline runtime instance found" in text or "connection refused" in text
+
+
+def _wait_for_pipeline(unity_cli, runtime_path, budget_seconds, command_timeout, log_dir):
+    """Wait for a live Pipeline runtime instance using bounded unity commands."""
+    deadline = time.monotonic() + budget_seconds
+    attempt = 0
+    while True:
+        log_path = Path(log_dir) / ("pipeline-ready-%03d.log" % attempt)
+        _, payload = _pipeline_command(
+            unity_cli,
+            runtime_path,
+            "runtime_status",
+            {},
+            command_timeout,
+            str(log_path),
+        )
+        if _pipeline_ok(payload):
+            return payload
+        if time.monotonic() >= deadline:
+            return None
+        attempt += 1
+        time.sleep(PIPELINE_READY_INTERVAL)
+
+
+def _drive_pipeline_probes(unity_cli, runtime_path, command_timeout, log_dir):
+    commands = [
+        ("ping", "runtime_status", {}),
+        ("state", "proof_state", {}),
+        ("action", "proof_action", {"hold": 0.2}),
+        ("state", "proof_state", {}),
+    ]
+    replies = []
+    for index, (label, command, parameters) in enumerate(commands):
+        run, payload = _pipeline_command(
+            unity_cli,
+            runtime_path,
+            command,
+            parameters,
+            command_timeout,
+            str(Path(log_dir) / ("pipeline-%02d-%s.log" % (index, label))),
+        )
+        replies.append(
+            {
+                "label": label,
+                "command": command,
+                "reply": _pipeline_result(payload) if _pipeline_ok(payload) else {
+                    "error": _pipeline_error_text(payload) or "unity command failed",
+                },
+                "ok": _pipeline_ok(payload) and run.get("exit") == 0,
+                "cli": run,
+            }
+        )
+    return replies
 
 
 def cmd_probe(args, argv):
     start = time.monotonic()
     timeout = args.timeout
+    runtime_path = getattr(args, "runtime_path", None)
+    pipeline = bool(runtime_path)
     rec = _record_base("probe", argv, timeout)
-    rec["host"] = args.host
-    rec["port"] = args.port
+    rec["transport"] = "unity-command" if pipeline else "tcp"
     rec["expect_refused"] = args.expect_refused
+    if pipeline:
+        rec["unity_cli"] = args.unity_cli
+        rec["runtime_path"] = runtime_path
+    else:
+        rec["host"] = args.host
+        rec["port"] = args.port
     problems = []
 
     if args.require_live_receipt:
@@ -875,6 +1004,10 @@ def cmd_probe(args, argv):
             rec["live_alive"] = alive
             if not alive:
                 problems.append("recorded release PID is not alive")
+    if pipeline and not args.unity_cli:
+        problems.append("--unity-cli is required with --runtime-path")
+    if not pipeline and args.port is None:
+        problems.append("--port is required unless --runtime-path is used")
     if problems:
         rec["errors"] = problems
         rec["exit"] = 2
@@ -884,30 +1017,68 @@ def cmd_probe(args, argv):
 
     probed_at = time.time()
     result = ""
-    try:
+    if pipeline:
+        log_path = (
+            str(args.receipt) + ".pipeline.log"
+            if args.receipt
+            else str(Path(tempfile.gettempdir()) / ("unity-pipeline-probe-%d.log" % os.getpid()))
+        )
+        run, payload = _pipeline_command(
+            args.unity_cli,
+            runtime_path,
+            "runtime_status",
+            {},
+            timeout,
+            log_path,
+        )
+        rec["command"] = "runtime_status"
+        rec["cli"] = _subset(run)
+        rec["response"] = payload
         if args.expect_refused:
-            try:
-                with socket.create_connection((args.host, args.port), timeout=timeout):
-                    result = "unexpected-accept"
-                problems.append("bridge expected refused but connection accepted")
-            except ConnectionRefusedError:
+            if _pipeline_ok(payload):
+                result = "unexpected-accept"
+                problems.append("Pipeline runtime expected refused but command succeeded")
+            elif _pipeline_instance_missing(payload):
                 result = "refused"
-            except OSError as e:
+            else:
                 result = "unexpected-error"
-                problems.append("bridge probe error (expected refused): %s" % e)
+                problems.append(
+                    "Pipeline refusal probe failed: %s"
+                    % (_pipeline_error_text(payload) or "unity command failed")
+                )
+        elif _pipeline_ok(payload):
+            result = "ok"
         else:
-            with socket.create_connection((args.host, args.port), timeout=timeout) as s:
-                s.sendall(b'{"cmd":"ping"}\n')
-                data = _recv_line(s, timeout)
-                reply = json.loads(data.decode("utf-8"))
-                if reply.get("ok") is True:
-                    result = "ok"
-                else:
-                    result = "not-ok"
-                    problems.append("ping reply not ok")
-    except (OSError, ValueError) as e:
-        result = "error"
-        problems.append("bridge ping failed: %s" % e)
+            result = "error"
+            problems.append(
+                "Pipeline runtime command failed: %s"
+                % (_pipeline_error_text(payload) or "unity command failed")
+            )
+    else:
+        try:
+            if args.expect_refused:
+                try:
+                    with socket.create_connection((args.host, args.port), timeout=timeout):
+                        result = "unexpected-accept"
+                    problems.append("bridge expected refused but connection accepted")
+                except ConnectionRefusedError:
+                    result = "refused"
+                except OSError as e:
+                    result = "unexpected-error"
+                    problems.append("bridge probe error (expected refused): %s" % e)
+            else:
+                with socket.create_connection((args.host, args.port), timeout=timeout) as s:
+                    s.sendall(b'{"cmd":"ping"}\n')
+                    data = _recv_line(s, timeout)
+                    reply = json.loads(data.decode("utf-8"))
+                    if reply.get("ok") is True:
+                        result = "ok"
+                    else:
+                        result = "not-ok"
+                        problems.append("ping reply not ok")
+        except (OSError, ValueError) as e:
+            result = "error"
+            problems.append("bridge ping failed: %s" % e)
 
     rec["probed_at"] = probed_at
     rec["result"] = result
@@ -984,55 +1155,8 @@ def _parse_duration(log_path):
     return None
 
 
-BRIDGE_READY_INTERVAL = 0.25
-BRIDGE_READY_CONNECT_TIMEOUT = 0.5
-
-
-def _wait_for_bridge(host, port, budget_seconds, interval=BRIDGE_READY_INTERVAL):
-    """Bounded ping round-trip bridge readiness check.
-
-    Connect, send a ping command, read the response line, and require an
-    ``ok`` reply. Returns True only on an ok reply; the completed ping request
-    frees the bridge's single-client slot cleanly, so later probes are
-    unaffected. Returns False when the budget expires without an ok reply.
-    Connection-refused / socket.timeout / OSError / unparseable replies are
-    retried at ~interval until the overall budget. Each attempt is bounded by a
-    short connect and read timeout so the wait never hangs indefinitely.
-    """
-    deadline = time.monotonic() + budget_seconds
-    while True:
-        try:
-            with socket.create_connection((host, port), timeout=BRIDGE_READY_CONNECT_TIMEOUT) as s:
-                s.sendall(b'{"cmd":"ping"}\n')
-                data = _recv_line(s, BRIDGE_READY_CONNECT_TIMEOUT)
-                reply = json.loads(data.decode("utf-8"))
-                if reply.get("ok") is True:
-                    return True
-        except (OSError, ValueError):
-            pass
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(interval)
-
-
-def _drive_probes(probe_timeout, bridge_port):
-    commands = [
-        ("ping", {"cmd": "ping"}),
-        ("state", {"cmd": "state"}),
-        ("action", {"cmd": "action", "name": "proof_action", "hold": 0.2}),
-        ("state", {"cmd": "state"}),
-    ]
-    replies = []
-    for label, payload in commands:
-        try:
-            with socket.create_connection(("127.0.0.1", bridge_port), timeout=probe_timeout) as s:
-                s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-                data = _recv_line(s, probe_timeout)
-                reply = json.loads(data.decode("utf-8"))
-        except (OSError, ValueError) as e:
-            reply = {"ok": False, "error": str(e)}
-        replies.append((label, reply))
-    return replies
+def _pipeline_command_timeout(probe_timeout):
+    return max(1, min(int(probe_timeout), PIPELINE_COMMAND_TIMEOUT))
 
 
 def cmd_verify(args, argv):
@@ -1040,28 +1164,59 @@ def cmd_verify(args, argv):
     timeout = args.timeout
     rec = _record_base("verify", argv, timeout)
     rec["development_player"] = args.development_player
-    rec["bridge_port"] = args.bridge_port
+    rec["unity_cli"] = args.unity_cli
     frames_dir = Path(args.frames)
     output = Path(args.output)
+    runtime_path = args.pipeline_runtime_path or _runtime_path_for_player(args.development_player)
+    pipeline_dir = frames_dir.parent / "pipeline"
+    rec["runtime_path"] = str(runtime_path)
     rec["frames"] = str(frames_dir)
     rec["output"] = str(output)
     problems = []
 
-    player_argv = [args.development_player, "--bridge", str(args.bridge_port), str(frames_dir)]
+    player_argv = [args.development_player, "--frames-dir", str(frames_dir)]
     if sys.platform == "darwin":
         player_argv += MACOS_FULLSCREEN_FLAGS
     player = spawn_live(player_argv, str(frames_dir.parent / "dev-player.log"))
     rec["player_pid"] = player.pid
     rec["player_argv"] = list(player_argv)
-    bridge_budget = max(args.probe_timeout * 4, 30.0)
-    wait_start = time.monotonic()
-    bridge_ready = _wait_for_bridge("127.0.0.1", args.bridge_port, bridge_budget)
-    rec["ping_wait_seconds"] = _elapsed(wait_start)
-    rec["bridge_ready"] = bridge_ready
 
-    replies = _drive_probes(args.probe_timeout, args.bridge_port)
-    rec["probes"] = [{"cmd": label, "reply": reply, "ok": reply.get("ok") is True} for label, reply in replies]
-    states = [reply for label, reply in replies if label == "state"]
+    pipeline_budget = max(args.probe_timeout * 4, 30.0)
+    command_timeout = _pipeline_command_timeout(args.probe_timeout)
+    wait_start = time.monotonic()
+    ready_payload = _wait_for_pipeline(
+        args.unity_cli,
+        runtime_path,
+        pipeline_budget,
+        command_timeout,
+        str(pipeline_dir),
+    )
+    rec["pipeline_wait_seconds"] = _elapsed(wait_start)
+    rec["pipeline_ready"] = ready_payload is not None
+    rec["pipeline_ready_response"] = _pipeline_result(ready_payload)
+    if ready_payload is None:
+        problems.append("Pipeline runtime readiness failed")
+
+    probes = _drive_pipeline_probes(
+        args.unity_cli,
+        runtime_path,
+        command_timeout,
+        str(pipeline_dir),
+    )
+    rec["probes"] = [
+        {
+            "cmd": probe["label"],
+            "pipeline_command": probe["command"],
+            "reply": probe["reply"],
+            "ok": probe["ok"],
+            "cli": _subset(probe["cli"]),
+        }
+        for probe in probes
+    ]
+    for probe in probes:
+        if not probe["ok"]:
+            problems.append("Pipeline command failed: %s" % probe["command"])
+    states = [probe["reply"] for probe in probes if probe["label"] == "state" and probe["ok"]]
     if len(states) >= 2 and states[0] == states[1]:
         problems.append("action did not change observable state (states identical)")
 
@@ -1071,6 +1226,8 @@ def cmd_verify(args, argv):
         _kill_pgid(player.pid)
         code = 124
     rec["player_exit"] = code
+    if code != 0:
+        problems.append("Development player exited %s" % code)
 
     problems.extend(_verify_frame_inventory(frames_dir, 450, 1280, 720))
 
@@ -1344,20 +1501,23 @@ def build_parser():
     p.add_argument("--audit", default=None)
     p.set_defaults(handler=cmd_install_source)
 
-    p = sub.add_parser("probe", help="open a bounded loopback connection and expect/refuse")
+    p = sub.add_parser("probe", help="probe a Unity Pipeline runtime or legacy TCP bridge")
     p.add_argument("--timeout", type=int, default=5)
+    p.add_argument("--unity-cli", default=None)
+    p.add_argument("--runtime-path", default=None)
     p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--port", type=int, default=None)
     p.add_argument("--expect-refused", action="store_true")
     p.add_argument("--require-live-receipt", default=None)
     p.add_argument("--receipt", default=None)
     p.set_defaults(handler=cmd_probe)
 
-    p = sub.add_parser("verify", help="drive Development proof and require 450 frames and a ~15s video")
+    p = sub.add_parser("verify", help="drive Development proof through Unity Pipeline and require 450 frames and a ~15s video")
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--probe-timeout", type=int, default=5)
+    p.add_argument("--unity-cli", required=True)
     p.add_argument("--development-player", required=True)
-    p.add_argument("--bridge-port", type=int, required=True)
+    p.add_argument("--pipeline-runtime-path", default=None)
     p.add_argument("--frames", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--receipt", required=True)

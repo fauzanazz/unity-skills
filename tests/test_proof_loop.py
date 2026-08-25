@@ -61,10 +61,14 @@ def make_host_layout(target, host):
     (skill_dir / "SKILL.md").write_text("# asset-gen skill\n")
     sr = target / ".unity-skills" / "source"
     (sr / "Runtime").mkdir(parents=True, exist_ok=True)
+    (sr / "Runtime" / "Pipeline").mkdir(parents=True, exist_ok=True)
     (sr / "Editor").mkdir(parents=True, exist_ok=True)
     (sr / "Runtime" / "UnityBridge.cs").write_text("// bridge\n")
     (sr / "Runtime" / "UnityBridge.asmdef").write_text('{"name":"UnityBridge"}\n')
+    (sr / "Runtime" / "Pipeline" / "ProofPipelineBootstrap.cs").write_text("// pipeline bootstrap\n")
+    (sr / "Runtime" / "Pipeline" / "ProofPipelineCommands.cs").write_text("// pipeline commands\n")
     (sr / "Runtime" / "ProofGame.cs").write_text("// proof\n")
+    (sr / "Runtime" / "Pipeline" / "UnitySkills.Pipeline.asmdef").write_text('{"name":"UnitySkills.Pipeline"}\n')
     (sr / "Editor" / "SceneBuilder.cs").write_text("// builder\n")
     (sr / "Editor" / "UnitySkills.Editor.asmdef").write_text('{"name":"UnitySkills.Editor"}\n')
     managed = {}
@@ -74,7 +78,10 @@ def make_host_layout(target, host):
         skill_dir / "SKILL.md",
         sr / "Runtime" / "UnityBridge.cs",
         sr / "Runtime" / "UnityBridge.asmdef",
+        sr / "Runtime" / "Pipeline" / "ProofPipelineBootstrap.cs",
+        sr / "Runtime" / "Pipeline" / "ProofPipelineCommands.cs",
         sr / "Runtime" / "ProofGame.cs",
+        sr / "Runtime" / "Pipeline" / "UnitySkills.Pipeline.asmdef",
         sr / "Editor" / "SceneBuilder.cs",
         sr / "Editor" / "UnitySkills.Editor.asmdef",
     ]
@@ -429,6 +436,57 @@ class TestProbe(unittest.TestCase):
             with mock.patch("proof_loop._pid_alive", return_value=False):
                 args = ns(timeout=5, host="127.0.0.1", port=9080, expect_refused=True, require_live_receipt=str(live), receipt=None)
                 self.assertEqual(pl.cmd_probe(args, ["probe"]), 2)
+    def test_pipeline_runtime_refused_success(self):
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+            Path(log_path).write_text(json.dumps({
+                "success": False,
+                "errors": [{
+                    "code": "COMMAND_FAILED",
+                    "message": "No Pipeline runtime instance found at: /path/release.app",
+                }],
+            }))
+            return _ok_run(argv=list(argv), log=str(log_path), exit=6)
+
+        with tempfile.TemporaryDirectory() as fd:
+            receipt = Path(fd) / "probe.json"
+            args = ns(
+                timeout=5,
+                unity_cli="unity",
+                runtime_path="/path/release.app",
+                host=None,
+                port=None,
+                expect_refused=True,
+                require_live_receipt=None,
+                receipt=str(receipt),
+            )
+            with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+                self.assertEqual(pl.cmd_probe(args, ["probe"]), 0)
+            data = json.loads(receipt.read_text())
+            self.assertEqual(data["transport"], "unity-command")
+            self.assertEqual(data["result"], "refused")
+
+    def test_pipeline_runtime_accept_success(self):
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+            Path(log_path).write_text(json.dumps({
+                "success": True,
+                "data": {"success": True, "result": {"status": "ready"}},
+                "errors": [],
+            }))
+            return _ok_run(argv=list(argv), log=str(log_path))
+
+        args = ns(
+            timeout=5,
+            unity_cli="unity",
+            runtime_path="/path/dev.app",
+            host=None,
+            port=None,
+            expect_refused=False,
+            require_live_receipt=None,
+            receipt=None,
+        )
+        with mock.patch("proof_loop.run_bounded", side_effect=fake_run) as run:
+            self.assertEqual(pl.cmd_probe(args, ["probe"]), 0)
+        self.assertEqual(run.call_args.args[0][-1], "runtime_status")
 
 
 class TestCleanup(unittest.TestCase):
@@ -618,108 +676,110 @@ class TestVerify(unittest.TestCase):
         def wait(self, timeout=None):
             return 0
 
-    class _FakeSock:
-        def __init__(self, reply):
-            self.reply = reply
+    @staticmethod
+    def _pipeline_payload(command, result):
+        return {
+            "success": True,
+            "command": "unity command " + command,
+            "data": {
+                "command": command,
+                "parameters": {},
+                "result": result,
+                "success": True,
+            },
+            "errors": [],
+            "warnings": [],
+        }
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def sendall(self, b):
-            pass
-
-        def settimeout(self, t):
-            pass
-
-        def recv(self, n):
-            return (json.dumps(self.reply) + "\n").encode()
-
-    def test_verify_chain_passes_with_mocks(self):
-        replies = iter(
-            [
-                {"ok": True},  # readiness ping ok 
-                {"ok": True, "frame": 0},
-                {"ok": True, "state": {"n": 1}},
-                {"ok": True},
-                {"ok": True, "state": {"n": 2}},
+    def _fake_run(self, pipeline_results=None, ffmpeg_exit=0, ffprobe_duration="15.0\n"):
+        if pipeline_results is None:
+            pipeline_results = [
+                {"status": "ready"},
+                {"status": "ready"},
+                {"proof_action": False, "phase": 0.1, "position": "(0.00, 0.12, 0.00)"},
+                {"proof_action": True, "phase": 0.2, "position": "(0.00, 0.21, 0.00)"},
+                {"proof_action": True, "phase": 0.3, "position": "(0.00, 0.24, 0.00)"},
             ]
-        )
+        results = iter(pipeline_results)
 
-        def _connect(*a, **k):
-            return self._FakeSock(next(replies))
-
-        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+        def fake(argv, timeout, log_path, cwd=None, label="command"):
             Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-            if label == "ffprobe":
-                Path(log_path).write_text("15.0\n")
+            if label == "pipeline-command":
+                command = argv[argv.index("--runtime-path") + 2]
+                Path(log_path).write_text(json.dumps(self._pipeline_payload(command, next(results))))
+            elif label == "ffprobe":
+                Path(log_path).write_text(ffprobe_duration)
             else:
                 Path(log_path).write_text("ok")
-            return {"argv": list(argv), "timeout": timeout, "log": str(log_path), "pid": 1, "exit": 0, "timed_out": False, "duration": 0.1}
+            return _ok_run(
+                argv=list(argv),
+                timeout=timeout,
+                log=str(log_path),
+                exit=ffmpeg_exit if label == "ffmpeg" else 0,
+            )
 
-        with tempfile.TemporaryDirectory() as fd:
-            frames = Path(fd) / "frames"
-            make_frames(frames, 450)
-            output = Path(fd) / "proof.mp4"
-            receipt = Path(fd) / "dev-proof.json"
-            with mock.patch("proof_loop.spawn_live", return_value=self._FakePlayer()):
-                with mock.patch("proof_loop.socket.create_connection", side_effect=_connect):
-                    with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
-                        args = ns(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
-                        code = pl.cmd_verify(args, ["verify"])
-            self.assertEqual(code, 0)
-            data = json.loads(receipt.read_text())
-            self.assertEqual(data["exit"], 0)
-            self.assertEqual(data["probe_duration"], 15.0)
+        return fake
+
     def _run_verify_capture_argv(self, platform):
-        replies = iter(
-            [
-                {"ok": True},  # readiness ping ok
-                {"ok": True, "frame": 0},
-                {"ok": True, "state": {"n": 1}},
-                {"ok": True},
-                {"ok": True, "state": {"n": 2}},
-            ]
-        )
-
-        def _connect(*a, **k):
-            return self._FakeSock(next(replies))
-
-        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
-            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(log_path).write_text("15.0\n" if label == "ffprobe" else "ok")
-            return {"argv": list(argv), "timeout": timeout, "log": str(log_path), "pid": 1, "exit": 0, "timed_out": False, "duration": 0.1}
-
         with tempfile.TemporaryDirectory() as fd:
             frames = Path(fd) / "frames"
             make_frames(frames, 450)
             output = Path(fd) / "proof.mp4"
             receipt = Path(fd) / "dev-proof.json"
+            args = ns(
+                timeout=120,
+                probe_timeout=5,
+                unity_cli="/path/unity",
+                development_player="/path/dev",
+                pipeline_runtime_path="/path/dev.app",
+                frames=str(frames),
+                output=str(output),
+                receipt=str(receipt),
+            )
             with mock.patch("proof_loop.sys.platform", platform):
                 with mock.patch("proof_loop.spawn_live", return_value=self._FakePlayer()):
-                    with mock.patch("proof_loop.socket.create_connection", side_effect=_connect):
-                        with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
-                            args = ns(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
-                            code = pl.cmd_verify(args, ["verify"])
+                    with mock.patch("proof_loop.run_bounded", side_effect=self._fake_run()):
+                        code = pl.cmd_verify(args, ["verify"])
             self.assertEqual(code, 0)
             return json.loads(receipt.read_text())["player_argv"]
 
-    def test_verify_darwin_appends_flags_after_frames_argv(self):
+    def test_verify_chain_passes_with_pipeline_commands(self):
+        with tempfile.TemporaryDirectory() as fd:
+            frames = Path(fd) / "frames"
+            make_frames(frames, 450)
+            output = Path(fd) / "proof.mp4"
+            receipt = Path(fd) / "dev-proof.json"
+            args = ns(
+                timeout=120,
+                probe_timeout=5,
+                unity_cli="/path/unity",
+                development_player="/path/dev",
+                pipeline_runtime_path="/path/dev.app",
+                frames=str(frames),
+                output=str(output),
+                receipt=str(receipt),
+            )
+            with mock.patch("proof_loop.spawn_live", return_value=self._FakePlayer()):
+                with mock.patch("proof_loop.run_bounded", side_effect=self._fake_run()):
+                    code = pl.cmd_verify(args, ["verify"])
+            self.assertEqual(code, 0)
+            data = json.loads(receipt.read_text())
+            self.assertEqual(data["exit"], 0)
+            self.assertTrue(data["pipeline_ready"])
+            self.assertEqual(data["probe_duration"], 15.0)
+
+    def test_verify_darwin_appends_fullscreen_flags_after_frames_argv(self):
         argv = self._run_verify_capture_argv("darwin")
         self.assertEqual(argv[0], "/path/dev")
-        self.assertEqual(argv[1], "--bridge")
-        self.assertEqual(argv[2], "9080")
-        self.assertTrue(argv[3].endswith("frames"))
-        self.assertEqual(argv[4:], pl.MACOS_FULLSCREEN_FLAGS)
+        self.assertEqual(argv[1], "--frames-dir")
+        self.assertTrue(argv[2].endswith("frames"))
+        self.assertEqual(argv[3:], pl.MACOS_FULLSCREEN_FLAGS)
 
-    def test_verify_non_darwin_omits_flags(self):
+    def test_verify_non_darwin_omits_fullscreen_flags(self):
         argv = self._run_verify_capture_argv("linux")
         self.assertEqual(argv[0], "/path/dev")
-        self.assertEqual(argv[1], "--bridge")
-        self.assertEqual(argv[2], "9080")
-        self.assertTrue(argv[3].endswith("frames"))
+        self.assertEqual(argv[1], "--frames-dir")
+        self.assertTrue(argv[2].endswith("frames"))
         self.assertNotIn("-screen-fullscreen", argv)
 
 
@@ -1316,11 +1376,19 @@ class TestVerifyHelpersExtra(unittest.TestCase):
             log.write_text("abc\n\nxyz\n")
             self.assertIsNone(pl._parse_duration(str(log)))
 
-    def test_drive_probes_error(self):
-        with mock.patch("proof_loop.socket.create_connection", side_effect=OSError("boom")):
-            replies = pl._drive_probes(5, 9080)
+    def test_drive_pipeline_probes_error(self):
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(log_path).write_text(json.dumps({
+                "success": False,
+                "errors": [{"code": "COMMAND_FAILED", "message": "boom"}],
+            }))
+            return _ok_run(argv=list(argv), log=str(log_path), exit=6)
+
+        with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+            replies = pl._drive_pipeline_probes("/path/unity", "/path/dev.app", 5, "/tmp/pipeline")
         self.assertEqual(len(replies), 4)
-        self.assertTrue(all(not r[1].get("ok") for r in replies))
+        self.assertTrue(all(not reply["ok"] for reply in replies))
 
 
 class TestVerifyExtra(unittest.TestCase):
@@ -1330,256 +1398,198 @@ class TestVerifyExtra(unittest.TestCase):
         def wait(self, timeout=None):
             raise subprocess.TimeoutExpired("dev", timeout)
 
-    class _FakeSock:
-        def __init__(self, reply):
-            self.reply = reply
+    def _fake_run(self, pipeline_results=None, ffmpeg_exit=0, ffprobe_duration="15.0\n"):
+        if pipeline_results is None:
+            pipeline_results = [
+                {"status": "ready"},
+                {"status": "ready"},
+                {"proof_action": False, "phase": 0.1, "position": "(0.00, 0.12, 0.00)"},
+                {"proof_action": True, "phase": 0.2, "position": "(0.00, 0.21, 0.00)"},
+                {"proof_action": True, "phase": 0.3, "position": "(0.00, 0.24, 0.00)"},
+            ]
+        results = iter(pipeline_results)
 
-        def __enter__(self):
-            return self
 
-        def __exit__(self, *a):
-            return False
-
-        def sendall(self, b):
-            pass
-
-        def settimeout(self, t):
-            pass
-
-        def recv(self, n):
-            return (json.dumps(self.reply) + "\n").encode()
-
-    def _fake_run(self, ffmpeg_exit=0, ffprobe_duration="15.0\n", label_filter=None):
         def fake(argv, timeout, log_path, cwd=None, label="command"):
             Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-            if label == "ffprobe":
+            if label == "pipeline-command":
+                command = argv[argv.index("--runtime-path") + 2]
+                Path(log_path).write_text(json.dumps(TestVerify._pipeline_payload(command, next(results))))
+            elif label == "ffprobe":
                 Path(log_path).write_text(ffprobe_duration)
-            elif label == "ffmpeg":
-                Path(log_path).write_text("ok")
             else:
                 Path(log_path).write_text("ok")
-            return _ok_run(exit=ffmpeg_exit if label == "ffmpeg" else 0, argv=list(argv), log=str(log_path))
+            return _ok_run(
+                exit=ffmpeg_exit if label == "ffmpeg" else 0,
+                argv=list(argv),
+                log=str(log_path),
+            )
+
         return fake
 
-    def _run(self, fd, replies, fake_run, spawn, **extra):
+    def _run(self, fd, fake_run, spawn, **extra):
         frames = Path(fd) / "frames"
         make_frames(frames, 450)
         output = Path(fd) / "proof.mp4"
         receipt = Path(fd) / "dev-proof.json"
+        base = dict(
+            timeout=120,
+            probe_timeout=5,
+            unity_cli="/path/unity",
+            development_player="/path/dev",
+            pipeline_runtime_path="/path/dev.app",
+            frames=str(frames),
+            output=str(output),
+            receipt=str(receipt),
+        )
+        base.update(extra)
         with mock.patch("proof_loop.spawn_live", return_value=spawn):
-            with mock.patch("proof_loop.socket.create_connection", side_effect=lambda *a, **k: self._FakeSock(next(replies))):
-                with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
-                    base = dict(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
-                    base.update(extra)
-                    code = pl.cmd_verify(ns(**base), ["verify"])
+            with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+                code = pl.cmd_verify(ns(**base), ["verify"])
         return code, json.loads(receipt.read_text())
 
     def test_player_timeout_sets_124_and_kills(self):
         killed = []
-        replies = iter([
-            {"ok": True},  # readiness ping ok 
-            {"ok": True, "frame": 0},
-            {"ok": True, "state": {"n": 1}},
-            {"ok": True},
-            {"ok": True, "state": {"n": 2}},
-        ])
         with tempfile.TemporaryDirectory() as fd:
             frames = Path(fd) / "frames"
             make_frames(frames, 450)
             output = Path(fd) / "proof.mp4"
             receipt = Path(fd) / "dev-proof.json"
+            args = ns(
+                timeout=120,
+                probe_timeout=5,
+                unity_cli="/path/unity",
+                development_player="/path/dev",
+                pipeline_runtime_path="/path/dev.app",
+                frames=str(frames),
+                output=str(output),
+                receipt=str(receipt),
+            )
             with mock.patch("proof_loop.spawn_live", return_value=self._TimeoutPlayer()):
-                with mock.patch("proof_loop.socket.create_connection", side_effect=lambda *a, **k: self._FakeSock(next(replies))):
-                    with mock.patch("proof_loop.run_bounded", side_effect=self._fake_run()):
-                        with mock.patch("proof_loop._kill_pgid", side_effect=lambda pid: killed.append(pid)):
-                            args = ns(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
-                            code = pl.cmd_verify(args, ["verify"])
+                with mock.patch("proof_loop.run_bounded", side_effect=self._fake_run()):
+                    with mock.patch("proof_loop._kill_pgid", side_effect=lambda pid: killed.append(pid)):
+                        code = pl.cmd_verify(args, ["verify"])
             data = json.loads(receipt.read_text())
+            self.assertEqual(code, 2)
             self.assertEqual(data["player_exit"], 124)
             self.assertEqual(killed, [777])
 
     def test_ffmpeg_encode_failure(self):
-        replies = iter([
-            {"ok": True},  # readiness ping ok 
-            {"ok": True, "frame": 0},
-            {"ok": True, "state": {"n": 1}},
-            {"ok": True},
-            {"ok": True, "state": {"n": 2}},
-        ])
         with tempfile.TemporaryDirectory() as fd:
-            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffmpeg_exit=1, ffprobe_duration="15.0\n"))
+            code, data = self._run(
+                fd,
+                fake_run=self._fake_run(ffmpeg_exit=1),
+                spawn=TestVerify._FakePlayer(),
+            )
             self.assertEqual(code, 2)
             self.assertTrue(any("ffmpeg encode failed" in e for e in data["errors"]))
 
     def test_ffprobe_duration_missing(self):
-        replies = iter([
-            {"ok": True},  # readiness ping ok 
-            {"ok": True, "frame": 0},
-            {"ok": True, "state": {"n": 1}},
-            {"ok": True},
-            {"ok": True, "state": {"n": 2}},
-        ])
         with tempfile.TemporaryDirectory() as fd:
-            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffprobe_duration=""))
+            code, data = self._run(
+                fd,
+                fake_run=self._fake_run(ffprobe_duration=""),
+                spawn=TestVerify._FakePlayer(),
+            )
             self.assertEqual(code, 2)
             self.assertTrue(any("did not report a duration" in e for e in data["errors"]))
 
     def test_ffprobe_duration_off(self):
-        replies = iter([
-            {"ok": True},  # readiness ping ok 
-            {"ok": True, "frame": 0},
-            {"ok": True, "state": {"n": 1}},
-            {"ok": True},
-            {"ok": True, "state": {"n": 2}},
-        ])
         with tempfile.TemporaryDirectory() as fd:
-            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffprobe_duration="20.0\n"))
+            code, data = self._run(
+                fd,
+                fake_run=self._fake_run(ffprobe_duration="20.0\n"),
+                spawn=TestVerify._FakePlayer(),
+            )
             self.assertEqual(code, 2)
             self.assertTrue(any("not ~15s" in e for e in data["errors"]))
 
     def test_action_no_state_change(self):
-        replies = iter([
-            {"ok": True},  # readiness ping ok 
-            {"ok": True, "frame": 0},
-            {"ok": True, "state": {"n": 1}},
-            {"ok": True},
-            {"ok": True, "state": {"n": 1}},
-        ])
+        state = {"proof_action": False, "phase": 0.1, "position": "(0.00, 0.12, 0.00)"}
         with tempfile.TemporaryDirectory() as fd:
-            code, data = self._run(fd, replies, spawn=TestVerify._FakePlayer(), fake_run=self._fake_run(ffprobe_duration="15.0\n"))
+            code, data = self._run(
+                fd,
+                fake_run=self._fake_run(
+                    pipeline_results=[
+                        {"status": "ready"},
+                        {"status": "ready"},
+                        state,
+                        state,
+                        state,
+                    ]
+                ),
+                spawn=TestVerify._FakePlayer(),
+            )
             self.assertEqual(code, 2)
             self.assertTrue(any("action did not change" in e for e in data["errors"]))
-    def test_verify_waits_for_bridge_and_records_wait(self):
-        replies = iter([
-            {"ok": True},  # readiness ping ok 
-            {"ok": True, "frame": 0},
-            {"ok": True, "state": {"n": 1}},
-            {"ok": True},
-            {"ok": True, "state": {"n": 2}},
-        ])
-        connect_timeouts = []
 
-        def fake_connect(*a, **k):
-            connect_timeouts.append(k.get("timeout"))
-            if len(connect_timeouts) == 1:
-                raise ConnectionRefusedError("bridge not up yet")
-            return self._FakeSock(next(replies))
+    def test_verify_waits_for_pipeline_and_records_wait(self):
+        calls = {"pipeline": 0}
+        fallback = self._fake_run()
+
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+            if label == "pipeline-command" and calls["pipeline"] == 0:
+                calls["pipeline"] += 1
+                Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(log_path).write_text(json.dumps({
+                    "success": False,
+                    "errors": [{"code": "COMMAND_FAILED", "message": "not ready"}],
+                }))
+                return _ok_run(argv=list(argv), log=str(log_path), exit=6)
+            if label == "pipeline-command":
+                calls["pipeline"] += 1
+            return fallback(argv, timeout, log_path, cwd, label)
 
         with tempfile.TemporaryDirectory() as fd:
-            frames = Path(fd) / "frames"
-            make_frames(frames, 450)
-            output = Path(fd) / "proof.mp4"
-            receipt = Path(fd) / "dev-proof.json"
-            with mock.patch("proof_loop.spawn_live", return_value=TestVerify._FakePlayer()):
-                with mock.patch("proof_loop.socket.create_connection", side_effect=fake_connect):
-                    with mock.patch("proof_loop.run_bounded", side_effect=self._fake_run()):
-                        args = ns(timeout=120, probe_timeout=5, development_player="/path/dev", bridge_port=9080, frames=str(frames), output=str(output), receipt=str(receipt))
-                        code = pl.cmd_verify(args, ["verify"])
-            data = json.loads(receipt.read_text())
+            code, data = self._run(fd, fake_run=fake_run, spawn=TestVerify._FakePlayer())
             self.assertEqual(code, 0)
-            self.assertEqual(data["exit"], 0)
-            self.assertTrue(data["bridge_ready"])
-            self.assertGreater(data["ping_wait_seconds"], 0.0)
+            self.assertTrue(data["pipeline_ready"])
+            self.assertGreater(data["pipeline_wait_seconds"], 0.0)
             self.assertEqual(len(data["probes"]), 4)
-            self.assertEqual(len(connect_timeouts), 6)
-            self.assertEqual(connect_timeouts[0], pl.BRIDGE_READY_CONNECT_TIMEOUT)
 
 
-class TestVerifyBridgeWait(unittest.TestCase):
-    class _Sock:
-        def __init__(self, reply=None, raw=None):
-            self.reply = reply
-            self.raw = raw
-            self.sent = []
-            self.closed = False
+class TestVerifyPipelineWait(unittest.TestCase):
+    @staticmethod
+    def _payload(success, result=None, message="not ready"):
+        if success:
+            return TestVerify._pipeline_payload("runtime_status", result or {"status": "ready"})
+        return {"success": False, "errors": [{"code": "COMMAND_FAILED", "message": message}]}
 
-        def __enter__(self):
-            return self
+    def test_ready_returns_runtime_status(self):
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(log_path).write_text(json.dumps(self._payload(True)))
+            return _ok_run(argv=list(argv), log=str(log_path))
 
-        def __exit__(self, *a):
-            self.closed = True
-            return False
+        with mock.patch("proof_loop.run_bounded", side_effect=fake_run) as run:
+            ready = pl._wait_for_pipeline("/path/unity", "/path/dev.app", 1.0, 5, "/tmp/pipeline")
+        self.assertEqual(ready["data"]["result"]["status"], "ready")
+        self.assertIn("--runtime-path", run.call_args.args[0])
 
-        def sendall(self, b):
-            self.sent.append(b)
-
-        def settimeout(self, t):
-            pass
-
-        def recv(self, n):
-            if self.raw is not None:
-                return self.raw
-            return (json.dumps(self.reply) + "\n").encode()
-
-    def test_ping_ok_returns_true_and_sends_ping_closes_socket(self):
-        with mock.patch("proof_loop.socket.create_connection", return_value=self._Sock({"ok": True})) as conn:
-            ready = pl._wait_for_bridge("127.0.0.1", 9080, 30.0)
-        sock = conn.return_value
-        self.assertTrue(ready)
-        self.assertTrue(sock.closed)
-        self.assertEqual(sock.sent, [b'{"cmd":"ping"}\n'])
-
-    def test_bad_reply_retries_until_budget_bounded_false(self):
-        def bad(*a, **k):
-            return self._Sock({"ok": False})
-
-        with mock.patch("proof_loop.socket.create_connection", side_effect=bad):
-            with mock.patch.object(pl.time, "monotonic", side_effect=[0.0, 0.0, 0.25, 0.5, 0.75, 1.0]):
-                with mock.patch.object(pl.time, "sleep"):
-                    ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
-        self.assertFalse(ready)
-
-    def test_unparseable_reply_retries_until_budget_bounded_false(self):
-        def gibberish(*a, **k):
-            return self._Sock(raw=b"not-json\n")
-
-        with mock.patch("proof_loop.socket.create_connection", side_effect=gibberish):
-            with mock.patch.object(pl.time, "monotonic", side_effect=[0.0, 0.0, 0.25, 0.5, 0.75, 1.0]):
-                with mock.patch.object(pl.time, "sleep"):
-                    ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
-        self.assertFalse(ready)
-
-    def test_refused_retries_and_now_ok_returns_true(self):
+    def test_not_ready_retries_then_succeeds(self):
         calls = {"n": 0}
 
-        def refusethenok(*a, **k):
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
             calls["n"] += 1
-            if calls["n"] == 1:
-                raise ConnectionRefusedError("refused")
-            return self._Sock({"ok": True})
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(log_path).write_text(json.dumps(self._payload(calls["n"] > 1)))
+            return _ok_run(argv=list(argv), log=str(log_path), exit=0 if calls["n"] > 1 else 6)
 
-        with mock.patch("proof_loop.socket.create_connection", side_effect=refusethenok):
-            with mock.patch.object(pl.time, "sleep"):
-                ready = pl._wait_for_bridge("127.0.0.1", 9080, 30.0)
-        self.assertTrue(ready)
+        with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+            with mock.patch("proof_loop.time.sleep"):
+                ready = pl._wait_for_pipeline("/path/unity", "/path/dev.app", 1.0, 5, "/tmp/pipeline")
+        self.assertIsNotNone(ready)
         self.assertEqual(calls["n"], 2)
 
-    def test_wait_never_opens_is_bounded(self):
-        with mock.patch("proof_loop.socket.create_connection", side_effect=ConnectionRefusedError("refused")):
-            start = time.monotonic()
-            ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
-            dt = time.monotonic() - start
-        self.assertFalse(ready)
-        self.assertLessEqual(dt, 1.0 + 0.3)
+    def test_never_ready_is_bounded(self):
+        def fake_run(argv, timeout, log_path, cwd=None, label="command"):
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(log_path).write_text(json.dumps(self._payload(False)))
+            return _ok_run(argv=list(argv), log=str(log_path), exit=6)
 
-    def test_wait_interval_and_connect_timeout_bounded(self):
-        connect_timeouts = []
-
-        def refused(*a, **k):
-            connect_timeouts.append(k.get("timeout"))
-            raise ConnectionRefusedError("refused")
-
-        sleeps = []
-        with mock.patch("proof_loop.socket.create_connection", side_effect=refused):
-            with mock.patch.object(pl.time, "sleep", side_effect=lambda s: sleeps.append(s)):
-                with mock.patch.object(pl.time, "monotonic", side_effect=[0.0, 0.0, 0.25, 0.5, 1.0]):
-                    ready = pl._wait_for_bridge("127.0.0.1", 9080, 1.0)
-        self.assertFalse(ready)
-        self.assertEqual(len(connect_timeouts), 4)
-        self.assertTrue(all(t == pl.BRIDGE_READY_CONNECT_TIMEOUT for t in connect_timeouts))
-        self.assertLessEqual(pl.BRIDGE_READY_CONNECT_TIMEOUT, 1.0)
-        self.assertEqual(sleeps, [0.25, 0.25, 0.25])
-
+        with mock.patch("proof_loop.run_bounded", side_effect=fake_run):
+            ready = pl._wait_for_pipeline("/path/unity", "/path/dev.app", 0, 5, "/tmp/pipeline")
+        self.assertIsNone(ready)
 
 class TestReleaseSessionExtra(unittest.TestCase):
     class _FakePlayer:

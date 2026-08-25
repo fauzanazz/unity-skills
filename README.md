@@ -36,17 +36,18 @@ root, and it contains no `ProjectSettings/` or `Assets/` tree of its own.
   package versions, player executables, and `ffmpeg`/`ffprobe` are resolved by
   `BIND-ENV` into `$RUN_ROOT/environment.txt` — never baked into repository
   content.
-- **Connected bootstrap order.** Publish one host → lock packages → install
-  source into `Assets/UnitySkills` → import/compile → generate/validate →
-  build Development + release → probe → capture 450 frames → encode → human
-  watch-back → release interaction with bridge refusal → iterate.
+- **Connected bootstrap order.** Publish one host → lock packages, including
+  Unity Pipeline → install source into `Assets/UnitySkills` → import/compile →
+  generate/validate → build Development + release → drive Development with
+  `unity command` → capture 450 frames → encode → human watch-back → release
+  interaction and Pipeline refusal → iterate.
 - **Package-first.** C# lands in `Assets/` only after the package lock exists.
 - **Proven, not claimed.** Every step records receipts under `$RUN_ROOT`; the
   proof must show a visible state change and a readable 15-second video before
   a human inspector accepts it.
 - **Quirk tolerance.** Non-blocking visual/gameplay quirks may ship when the
   player stays usable and the watch-back loop makes them visible. Setup
-  failures, unapproved paid generation, bridge exposure, data loss, and
+  failures, unapproved paid generation, runtime exposure, data loss, and
   unusable proofs remain blocking.
 
 ## Getting started
@@ -57,8 +58,8 @@ root, and it contains no `ProjectSettings/` or `Assets/` tree of its own.
 - [`docs/PROJECT.md`](docs/PROJECT.md) — the feedback loop end to end, receipt
   layout, and the release record of the accepted proof run.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — contributor rules: exact commands,
-  silent-failure handling, the bridge contract, Generate/Validate + rollback,
-  and quirk policy.
+  silent-failure handling, the Unity Pipeline runtime contract, optional TCP
+  bridge behavior, Generate/Validate + rollback, and quirk policy.
 - [`CHANGELOG.md`](CHANGELOG.md) — per-lane change history (UNI-100, UNI-200,
   UNI-300, UNI-400).
 
@@ -73,13 +74,15 @@ command           run a command with a finite timeout
 publish-smoke     run the four-host publisher smoke
 packages          atomically add packages and require the lock
 install-source    install staged source into Assets/UnitySkills
-probe             open a bounded loopback connection and expect/refuse
-verify            drive Development proof and require 450 frames and a ~15s video
+probe             probe a Unity Pipeline runtime and expect/refuse
+verify            drive Development proof through unity command and require
+                  450 frames and a ~15s video
 release-session   recorded live release player session
 cleanup           bounded run-owned cleanup
 ```
 
-The Development bridge speaks one newline-delimited JSON command per connection
-(`ping`, `state`, `action`) over `127.0.0.1` and is compiled only under
-`DEVELOPMENT_BUILD || UNITY_EDITOR` with `--bridge <port>` — a release player
-has no listener, which the proof loop proves with a refusal probe.
+The proof loop uses Unity Pipeline's authenticated runtime server in a
+Development Player. `probe` and `verify` call `unity --json command
+--runtime-path ...`; release builds must have no runtime descriptor. The
+optional `UnityBridge.cs` TCP transport remains available for consumers that
+need the older fixed JSON contract.

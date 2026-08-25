@@ -110,8 +110,8 @@ python3 "$HELPERS/render_dir.py" "$TMP/manifest" \
 cp "$REPO_ROOT/engines/$ENGINE_GUIDE_FILE" "$TMP/$ENGINE_GUIDE_FILE"
 
 mkdir -p "$TMP/source/Runtime" "$TMP/source/Editor"
-cp "$REPO_ROOT/engines"/Runtime/* "$TMP/source/Runtime/"
-cp "$REPO_ROOT/engines"/Editor/*  "$TMP/source/Editor/"
+rsync -a "$REPO_ROOT/engines/Runtime/" "$TMP/source/Runtime/"
+rsync -a "$REPO_ROOT/engines/Editor/" "$TMP/source/Editor/"
 
 # --- 2. Reject unresolved ${...} tokens in the rendered docs. ---
 if grep -rIn --include='*.md' --include='*.yaml' --include='*.yml' -e '\${' \

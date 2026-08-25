@@ -5,10 +5,11 @@ produces, and the record of the accepted proof run (UNI-400 release record).
 
 ## The feedback loop
 
-Discover → create → publish-selected-host → lock packages → install source →
-import/compile → generate one approved asset → generate/validate → build
-Development & release → probe Development → capture 450 frames → encode/watch →
-release interaction + bridge-refusal → iterate.
+Discover → create → publish-selected-host → lock packages, including Unity
+Pipeline → install source → import/compile → generate one approved asset →
+generate/validate → build Development & release → probe Development through
+`unity command` → capture 450 frames → encode/watch → release interaction +
+Pipeline refusal → iterate.
 
 Every executable command enters a finite-time `scripts/proof_loop.py`
 subcommand. The loop is bounded: each step carries an explicit `--timeout`,
@@ -25,7 +26,9 @@ marked run root `$RUN_ROOT` (BIND-ENV rejects anything else):
 ├── unity.md                              # published guide
 ├── .unity-skills-publish.json            # previous managed-path hashes
 ├── .unity-skills/source/                 # staged until packages lock
-│   ├── Runtime/{UnityBridge.cs,UnityBridge.asmdef,ProofGame.cs}
+│   ├── Runtime/{UnityBridge.cs,ProofGame.cs,UnityBridge.asmdef}
+│   │   └── Pipeline/{ProofPipelineBootstrap.cs,ProofPipelineCommands.cs,
+│   │                 UnitySkills.Pipeline.asmdef}
 │   └── Editor/{SceneBuilder.cs,UnitySkills.Editor.asmdef}
 ├── Packages/{manifest.json,packages-lock.json}
 ├── Assets/UnitySkills/Runtime|Editor/    # installed only after the lock
@@ -46,32 +49,33 @@ Every step records a JSON/`record.json` receipt under `$RUN_ROOT`:
 
 | Step | Receipt / artifact |
 |------|--------------------|
-| Environment | `environment.txt` (17 keys, 0 `__PENDING__`) |
+| Environment | `environment.txt` (resolved bindings, 0 `__PENDING__`) |
 | Project creation | `project-info.json`, `project-create.log` |
 | Four-host smoke | `publish-smoke/`, `post-proof-publish/` (8 per-publish receipts, exit 0) |
-| Packages | `package-lock.json` (59 lock entries, lock sha256) |
+| Packages | `package-lock.json` (Unity Pipeline + runtime dependencies) |
 | Source install | `source-install.json`, `source-refresh.json` (managed hashes, restore flag) |
 | Generate/Validate | `generate.log`, `validate.log` |
 | Builds | `build-development.log`, `build-release.log` |
-| Development proof | `development-proof.json` (probe sequence, frame inventory, encode, ffprobe) |
-| Release session | `release-session.json` (PID, guard, overlap), `release-bridge-refused.json` |
+| Development proof | `development-proof.json` (Pipeline command sequence, frame inventory, encode, ffprobe) |
+| Release session | `release-session.json` (PID, guard, overlap), `release-pipeline-refused.json` |
 | Human records | `watchback.md`, `release-interaction.md` |
 | Video | `captures/proof.mp4` (= `proof-manual.mp4`, byte-identical) |
 
-## Development bridge proof
+## Development Pipeline proof
 
-`verify` launches the Development player with `--bridge "$BRIDGE_PORT"` and
-absolute proof output, waits for bridge readiness (bounded ping round-trip),
-then opens four separate bounded loopback connections:
+`verify` launches the Development player with `--frames-dir`, waits for the
+authenticated Pipeline runtime server through bounded `unity --json command`
+calls, then runs:
 
-```json
-{"cmd":"ping"}
-{"cmd":"state"}
-{"cmd":"action","name":"proof_action","hold":0.2}
-{"cmd":"state"}
+```text
+runtime_status
+proof_state
+proof_action --hold 0.2
+proof_state
 ```
 
-Capture uses `Time.captureFramerate = 30` and
+The runtime descriptor supplies the port and bearer token. The runner never
+hard-codes either value. Capture uses `Time.captureFramerate = 30` and
 `ScreenCapture.CaptureScreenshotAsTexture`. The verifier requires
 `frame000000.png` … `frame000449.png`, exactly 1280x720 at 30 fps with no
 gap/extra, a visible state change after `proof_action`, and a readable
@@ -82,13 +86,16 @@ missing, blank, or static proof blocks.
 
 `release-session start` records the exact live release player PID and installs
 a bounded stop guard. While that PID is alive, `status --expect-alive` and a
-separate `probe --expect-refused` prove the release build has no bridge
-listener; `stop --require-overlap` terminates only the recorded PID. Receipts
-must prove the requested `--bridge` argument, PID alive before/after the
-refusal probe, probe timestamp inside the PID lifetime, inspector
-interaction, and pid-only termination.
+separate Pipeline `probe --expect-refused` prove that the release build has no
+runtime descriptor or server. `stop --require-overlap` terminates only the
+recorded PID. Receipts prove the Player path, PID lifetime, refusal timestamp,
+inspector interaction, and pid-only termination.
 
 ## Release record — accepted proof run (2026-08-24)
+This record preserves the earlier accepted proof run, which used the custom
+UnityBridge transport. The current runner transport is documented above and
+uses Unity Pipeline.
+
 
 Run root: `$RUN_ROOT` (preserved at the time of writing). All values below
 come from the receipts, not from memory.
@@ -172,15 +179,11 @@ The exercised build argv carries an `--args "-o <path>"` tail after `-o <path>`
   generation, bridge exposure, import/build failure, data loss, unusable
   proof, failed release interaction) were absent.
 
-### Non-blocking follow-ups noted at acceptance
+### Remaining non-blocking follow-ups noted at acceptance
 
-- `UnityBridge.ProcessPendingClients` never detects EOF-without-data
-  (UNI-200-owned, optional improvement; the runner now polls readiness via a
-  ping round-trip instead of connect-then-close).
-- Guide run-argv doc note (UNI-200): the published guide's `run` examples
-  include `-- -batchmode -quit`; the runner's bare `unity run` argv is the
-  exercised one.
-- Untracked `__pycache__/` residue in the source worktree — now ignored by
+- The published guide's `run` examples include `-- -batchmode -quit`; the
+  runner's bare `unity run` argv is the exercised one.
+- Untracked `__pycache__/` residue in the source worktree is now ignored by
   `.gitignore` (UNI-400).
 
 ## Cleanup

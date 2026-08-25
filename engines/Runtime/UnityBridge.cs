@@ -216,8 +216,17 @@ namespace UnitySkills
                 bool drop = false;
                 try
                 {
+                    var socket = p.Client.Client;
                     var stream = p.Client.GetStream();
-                    if (stream.DataAvailable)
+
+                    // SelectRead + zero available bytes means the peer sent EOF.
+                    // Release the single-client slot immediately instead of waiting
+                    // for the five-second request deadline.
+                    if (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0)
+                    {
+                        drop = true;
+                    }
+                    else if (stream.DataAvailable)
                     {
                         int avail = p.Client.Available;
                         if (avail > 0)

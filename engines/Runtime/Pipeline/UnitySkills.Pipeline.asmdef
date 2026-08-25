@@ -1,0 +1,17 @@
+{
+    "name": "UnitySkills.Pipeline",
+    "rootNamespace": "UnitySkills",
+    "references": [
+        "UnitySkills.Runtime",
+        "Unity.Pipeline"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

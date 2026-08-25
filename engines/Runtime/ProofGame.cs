@@ -13,19 +13,19 @@ namespace UnitySkills
     /// The generated scene (built by UnitySkills.Editor.SceneBuilder) carries this
     /// component on a primitive. It:
     ///   * moves continuously, so captured frames cannot be mistaken for a static image;
-    ///   * exposes a bridge-owned action (proof_action) that visibly changes the world
-    ///     (colour + rotation) so the Development proof driver can prove that a timed
+    ///   * exposes a Pipeline proof action (proof_action) that visibly changes the world
+    ///     (colour + rotation) so the Development proof driver can prove a timed
     ///     action changed observable state;
-    ///   * registers the single bridge state provider, so `state` reports the action and
-    ///     the motion phase.
+    ///   * keeps the old UnityBridge state seam available for direct bridge consumers.
     ///
-    /// Bridge references are compiled only in Development builds or the Editor, matching
-    /// the DEVELOPMENT_BUILD || UNITY_EDITOR guard on UnityBridge itself.
+    /// Development-only control and capture code is compiled under
+    /// DEVELOPMENT_BUILD || UNITY_EDITOR.
     /// </summary>
     public class ProofGame : MonoBehaviour
     {
         public const string ProofActionName = "proof_action";
 
+        private static ProofGame _instance;
         private Vector3 _startPos;
         private float _phase;
         private Renderer _renderer;
@@ -34,7 +34,16 @@ namespace UnitySkills
         private string _captureDir;
         private int _captureCount;
         private bool _captureStarted;
+        private bool _pipelineActionPressed;
+        private float _pipelineActionDeadline;
 #endif
+
+        public static ProofGame Instance => _instance;
+
+        private void Awake()
+        {
+            _instance = this;
+        }
 
         private void Start()
         {
@@ -44,16 +53,12 @@ namespace UnitySkills
             UnityBridge.SetStateProvider(BuildState);
             UnityBridge.ActionChanged += OnActionChanged;
             var argv = Environment.GetCommandLineArgs();
-            int bridgeIdx = Array.IndexOf(argv, "--bridge");
-            if (bridgeIdx >= 0 && bridgeIdx + 2 < argv.Length)
+            _captureDir = ReadCaptureDirectory(argv);
+            if (!string.IsNullOrEmpty(_captureDir))
             {
-                _captureDir = argv[bridgeIdx + 2];
-                if (!string.IsNullOrEmpty(_captureDir))
-                {
-                    Directory.CreateDirectory(_captureDir);
-                    Screen.SetResolution(1280, 720, false);
-                    Time.captureFramerate = 30;
-                }
+                Directory.CreateDirectory(_captureDir);
+                Screen.SetResolution(1280, 720, false);
+                Time.captureFramerate = 30;
             }
 #endif
         }
@@ -63,6 +68,7 @@ namespace UnitySkills
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
             UnityBridge.ActionChanged -= OnActionChanged;
 #endif
+            if (_instance == this) _instance = null;
         }
 
         private void Update()
@@ -73,7 +79,13 @@ namespace UnitySkills
             transform.position = _startPos + new Vector3(0f, Mathf.Sin(_phase * 2f) * 0.5f, 0f);
 
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
-            bool pressed = UnityBridge.IsActionPressed(ProofActionName);
+            if (_pipelineActionPressed && Time.realtimeSinceStartup >= _pipelineActionDeadline)
+            {
+                _pipelineActionPressed = false;
+                OnActionChanged(ProofActionName, false);
+            }
+
+            bool pressed = IsProofActionPressed();
             if (pressed)
             {
                 transform.Rotate(0f, 180f * Time.deltaTime, 0f);
@@ -87,6 +99,39 @@ namespace UnitySkills
         }
 
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
+        public void TriggerPipelineAction(float hold)
+        {
+            bool wasPressed = IsProofActionPressed();
+            _pipelineActionPressed = true;
+            _pipelineActionDeadline = Mathf.Max(
+                _pipelineActionDeadline,
+                Time.realtimeSinceStartup + Mathf.Max(0f, hold));
+            if (!wasPressed)
+                OnActionChanged(ProofActionName, true);
+        }
+
+        public Dictionary<string, object> GetPipelineState()
+        {
+            return BuildState();
+        }
+
+        private static string ReadCaptureDirectory(string[] argv)
+        {
+            int framesIdx = Array.IndexOf(argv, "--frames-dir");
+            if (framesIdx >= 0 && framesIdx + 1 < argv.Length)
+                return argv[framesIdx + 1];
+
+            int bridgeIdx = Array.IndexOf(argv, "--bridge");
+            return bridgeIdx >= 0 && bridgeIdx + 2 < argv.Length
+                ? argv[bridgeIdx + 2]
+                : null;
+        }
+
+        private bool IsProofActionPressed()
+        {
+            return _pipelineActionPressed || UnityBridge.IsActionPressed(ProofActionName);
+        }
+
         private void OnActionChanged(string name, bool pressed)
         {
             if (name != ProofActionName) return;
@@ -96,7 +141,7 @@ namespace UnitySkills
                 StartCoroutine(CaptureFrames());
             }
             // The visible colour/rotation swap already responds to the edge; logging makes
-            // the ActionChanged seam observable for the proof driver.
+            // the action seam observable for the proof driver.
             Debug.Log("[ProofGame] action '" + name + "' " + (pressed ? "pressed" : "released"));
         }
 
@@ -104,7 +149,7 @@ namespace UnitySkills
         {
             return new Dictionary<string, object>
             {
-                { ProofActionName, UnityBridge.IsActionPressed(ProofActionName) },
+                { ProofActionName, IsProofActionPressed() },
                 { "phase", _phase },
                 { "position", transform.position.ToString("F2") },
             };

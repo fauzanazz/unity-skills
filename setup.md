@@ -37,8 +37,8 @@ recorded:
 | `UNITY_PROJECT_TEMPLATE` | `com.unity.template.urp-blank` |
 | `GLTFAST_PACKAGE` | `6.19.0` |
 | `NEWTONSOFT_PACKAGE` | `3.2.2` |
+| `PIPELINE_PACKAGE` | `0.5.0-exp.1` |
 | `FFMPEG` / `FFPROBE` | `/opt/homebrew/bin/ffmpeg` / `/opt/homebrew/bin/ffprobe` |
-| `BRIDGE_PORT` | `65312` (one unused loopback port) |
 | `INSPECTOR` | `fauzan` (named human) |
 | `UNITY_PROJECT` | `$RUN_ROOT/UnitySkillsProof` (a `$RUN_ROOT` descendant) |
 
@@ -86,18 +86,21 @@ C# never enters `Assets/` before the package lock exists:
 1. **Publish one host** (exercised: `PROOF_AGENT=claude`):
    `./publish.sh --agent claude --out "$UNITY_PROJECT"`.
 2. **Lock packages** — `packages` atomically updates the manifest and requires
-   a written `packages-lock.json` (exercised: `com.unity.cloud.gltfast@6.19.0`
-   + `com.unity.nuget.newtonsoft-json@3.2.2`, 59 lock entries, 9.7 s, exit 0).
+   a written `packages-lock.json` (exercised:
+   `com.unity.cloud.gltfast@6.19.0`,
+   `com.unity.nuget.newtonsoft-json@3.2.2`, and
+   `com.unity.pipeline@0.5.0-exp.1`).
 3. **Install source** — `install-source` refuses a missing/drifted lock, an
    extra staged file, a destination collision, or C# already placed before the
    lock, then installs `Assets/UnitySkills/{Runtime,Editor}` and runs
-   import/compile (exercised: 0 CS errors at tip `206ead6`).
-4. **Generate / validate / build** — `SceneBuilder.Generate` (12.25 s, exit 0),
-   `SceneBuilder.Validate` (5.22 s, exit 0: 1 PNG, 0 GLB), Development build
-   (27.062 s, exit 0) and release build (19.458 s, exit 0) for
+   import/compile.
+4. **Generate / validate / build** — `SceneBuilder.Generate` adds the
+   development-only Pipeline runtime bootstrap; `SceneBuilder.Validate` checks
+   imported assets; Development and release players are built for
    `StandaloneOSX`.
-5. **Prove / watch / interact** — `verify` (450 frames + 15 s video), human
-   watch-back, `release-session` interaction with bridge-refusal probe.
+5. **Prove / watch / interact** — `verify` drives the Development Player with
+   bounded `unity command` calls, captures 450 frames + 15 s video, then
+   `release-session` checks that the release Player has no Pipeline runtime.
 
 ## 4. Paid asset approval (G-COST) and the exercised deviation
 

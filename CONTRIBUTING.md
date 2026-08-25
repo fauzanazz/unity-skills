@@ -39,35 +39,35 @@ verify the artifacts you asked for:
 **Report every silent failure. Never ignore one, even when the exit code is
 0.** A failure you observe but do not report is a defect you shipped.
 
-## Development loopback bridge contract
+## Development runtime control contract
 
-`engines/Runtime/UnityBridge.cs` is an opt-in TCP command bridge:
+The proof loop uses Unity Pipeline's authenticated runtime server:
 
-- Compiled and started only under `DEVELOPMENT_BUILD || UNITY_EDITOR`; binds
-  `IPAddress.Loopback`; defaults off; enables only with `--bridge <1..65535>`.
-  A release player has **no listener** — the proof loop proves this with a
-  refusal probe (`probe --expect-refused`).
-- One connection, one newline-delimited JSON command, one JSON line reply,
-  close. Exactly one concurrent client; an extra connection receives
-  `{"ok":false,"error":"server busy"}` and closes.
-- Request capped at 65,536 bytes; five-second read deadline; strict JSON
-  parse (malformed, duplicate-key, or wrong-typed fields → an error reply,
-  never silence).
-- Commands: `ping` → `{"ok":true,"frame":<int>}`; `state` →
-  `{"ok":true,"state":{...}}`; `action` with `"name"` (non-empty string) and
-  optional `"hold"` (0..10 s, default 0.1) → `{"ok":true}`. Unknown command →
-  `{"ok":false,"error":"unknown cmd ..."}`.
-- All game state/actions are processed on the main thread; the bridge resets
-  its static state on play-mode and domain reload. A game registers exactly
-  one state provider.
+- Install `com.unity.pipeline@0.5.0-exp.1` and add the generated
+  `ProofPipelineBootstrap` component. It creates one
+  `RuntimePipelineManager` with an auto-assigned loopback port in Development
+  builds only.
+- The Player writes `.unity-pipeline-runtime-port` next to its executable
+  (inside the `.app` bundle on macOS). Every CLI request uses the descriptor's
+  bearer token; do not hard-code the port or token.
+- `runtime_status` proves readiness. `proof_state` returns the observable
+  state. `proof_action --hold 0.2` triggers the visible action. All commands
+  execute on Unity's main thread.
+- Release builds must not expose the runtime descriptor or accept
+  `unity command --runtime-path ... runtime_status`. The proof loop records
+  this as the release refusal gate.
 
-Client example:
+Example:
 
 ```bash
-printf '{"cmd":"ping"}\n' | nc -w 2 127.0.0.1 65312
+unity --json command \
+  --runtime-path "/path/to/MyGame.app" \
+  runtime_status
 ```
 
-Connection refused means the player is not running with `--bridge`.
+`engines/Runtime/UnityBridge.cs` remains an optional TCP transport for
+consumers that need its fixed JSON contract. It is not the proof runner
+transport.
 
 ## Generate / Validate and rollback
 

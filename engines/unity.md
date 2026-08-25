@@ -48,15 +48,31 @@ Unity batch mode exits **0 even when the method wrote nothing** — a bad import
 - `GameObject.CreatePrimitive` and `AddComponent` run in the Editor; in `-batchmode` there is no visible window, so a "working" run that never opens the camera or places the cube still exits 0. Inspect the saved scene, not the log.
 - The owner marker `.unity-skills-owner` decides what may be overwritten. `PromoteStagedToLive` refuses an unmarked `Generated/` or `Generated.__backup__/` root and rolls back to the last good state on any promotion failure. If a run leaves `Generated/` missing or `Generated.__backup__/` present, generation did not complete — restore and re-run.
 
-## Bridge (Development-only loopback)
+## Runtime control (Unity Pipeline)
 
-An opt-in TCP command bridge sends data and input into a running windowed Development player over `127.0.0.1`. It is compiled and started only under `DEVELOPMENT_BUILD || UNITY_EDITOR`, binds `IPAddress.Loopback`, defaults off, and enables only with `--bridge <1..65535>`. A release player therefore has no bridge, which the proof loop proves with a refusal probe.
+The proof loop controls a Development Player through Unity Pipeline's
+authenticated runtime server. `ProofPipelineBootstrap` creates exactly one
+`RuntimePipelineManager` in the generated scene. It is inert in release builds.
 
-- Each TCP connection accepts exactly one newline-delimited JSON command, replies with exactly one JSON line, and closes. Allow exactly one concurrent client; an extra connection receives `{"ok":false,"error":"server busy"}` and closes.
-- Request capped at 65,536 bytes; five-second read deadline; strict JSON parse (malformed, duplicate-key, or wrong-typed fields → `{"ok":false,"error":...}`, never silence).
-- Commands: `ping` → `{"ok":true,"frame":<int>}`; `state` → `{"ok":true,"state":{...}}`; `action` with `"name"` (non-empty string) and optional `"hold"` (0..10 s, default 0.1) → `{"ok":true}`. Unknown command → `{"ok":false,"error":"unknown cmd ..."}`.
-- The action table: overlapping holds extend the later deadline and every pressed/released edge fires once (`ActionChanged`). `IsActionPressed(name)` reads the current hold. A game registers exactly one state provider to add keys to `state`.
-- All game state/actions are processed on the main thread; the bridge resets its static state on play-mode and domain reload (`RuntimeInitializeOnLoadMethod`). Client: `printf '{"cmd":"ping"}\n' | nc -w 2 127.0.0.1 9080`; connection refused means the player is not running with `--bridge`.
+- Install `com.unity.pipeline@0.5.0-exp.1` before importing the source.
+- The runtime server binds IPv4 loopback, writes
+  `.unity-pipeline-runtime-port` beside the Player, and requires its bearer
+  token. The CLI discovers the descriptor with `--runtime-path`.
+- The proof commands are `runtime_status`, `proof_state`, and `proof_action`.
+  State/actions run on Unity's main thread.
+- The runner calls:
+
+```bash
+unity --json command --runtime-path "$DEV_PLAYER_RUNTIME_PATH" runtime_status
+```
+
+- A release Player has no active runtime server. The release gate expects
+  `unity command --runtime-path ... runtime_status` to report no Pipeline
+  runtime instance.
+
+`engines/Runtime/UnityBridge.cs` remains an optional loopback JSON bridge for
+consumers that need its fixed `ping`/`state`/`action` contract. `proof_loop.py`
+does not depend on it.
 
 ## Resolve `BIND-ENV`
 
@@ -95,7 +111,12 @@ python3 scripts/proof_loop.py command --timeout 60 \
 
 ## The feedback loop
 
-Discover → create → publish-selected-host → lock packages → install source → import/compile → generate one approved asset → generate/validate → build Development & release → probe Development → capture 450 frames → encode/watch → release interaction + bridge-refusal → iterate. Every executable command below enters a finite-time `proof_loop.py` subcommand.
+Discover → create → publish-selected-host → lock packages (including Unity
+Pipeline) → install source → import/compile → generate one approved asset →
+generate/validate → build Development & release → probe Development through
+`unity command` → capture 450 frames → encode/watch → release interaction +
+Pipeline refusal → iterate. Every executable command below enters a finite-time
+`proof_loop.py` subcommand.
 
 ### 1. Complete the four-host publisher smoke
 
@@ -106,14 +127,23 @@ python3 scripts/proof_loop.py publish-smoke --timeout 300 \
   --root "$RUN_ROOT/publish-smoke"
 ```
 
-For each host (Claude `CLAUDE.md`/`.claude/skills/asset-gen/SKILL.md`; Codex `AGENTS.md`/`.agents/...`; OpenCode `AGENTS.md`/`.opencode/...`; OMP `AGENTS.md`/`.omp/...`) the target must also contain `unity.md`, staged `.unity-skills/source/Runtime/UnityBridge.cs`, both asmdefs, `ProofGame.cs`, `SceneBuilder.cs`, and `.unity-skills-publish.json`. Search every managed text file for unresolved `${...}` tokens; verify every receipt path/hash; publish a second time and require byte-identical managed inventory, sentinel, and sibling bytes.
+For each host (Claude `CLAUDE.md`/`.claude/skills/asset-gen/SKILL.md`; Codex
+`AGENTS.md`/`.agents/...`; OpenCode `AGENTS.md`/`.opencode/...`; OMP
+`AGENTS.md`/`.omp/...`) the target must also contain `unity.md`, staged
+`.unity-skills/source/Runtime/{UnityBridge.cs,ProofGame.cs,UnityBridge.asmdef}`,
+`Runtime/Pipeline/{ProofPipelineBootstrap.cs,ProofPipelineCommands.cs,UnitySkills.Pipeline.asmdef}`,
+`SceneBuilder.cs`, the Editor asmdef, and `.unity-skills-publish.json`.
+Search every managed text file for unresolved `${...}` tokens; verify every
+receipt path/hash; publish a second time and require byte-identical managed
+inventory, sentinel, and sibling bytes.
 
 ### 2. Publish one host, lock packages, install source, and compile
 
 ```bash
-: "${PROOF_AGENT:?set one of claude, codex, opencode, omp}"
-: "${GLTFAST_PACKAGE:?set the bound compatible glTFast version}"
-: "${NEWTONSOFT_PACKAGE:?set the bound compatible Newtonsoft.Json version}"
+PROOF_AGENT="${PROOF_AGENT:?set one of claude, codex, opencode, omp}"
+GLTFAST_PACKAGE="${GLTFAST_PACKAGE:?set the bound compatible glTFast version}"
+NEWTONSOFT_PACKAGE="${NEWTONSOFT_PACKAGE:?set the bound compatible Newtonsoft.Json package version}"
+PIPELINE_PACKAGE="${PIPELINE_PACKAGE:?set the bound Unity Pipeline package version}"
 
 python3 scripts/proof_loop.py command --timeout 60 \
   --log "$RUN_ROOT/proof-publish.log" -- \
@@ -124,6 +154,7 @@ python3 scripts/proof_loop.py packages --timeout 300 \
   --project "$UNITY_PROJECT" \
   --package "com.unity.cloud.gltfast@$GLTFAST_PACKAGE" \
   --package "com.unity.nuget.newtonsoft-json@$NEWTONSOFT_PACKAGE" \
+  --package "com.unity.pipeline@$PIPELINE_PACKAGE" \
   --receipt "$RUN_ROOT/package-lock.json"
 
 python3 scripts/proof_loop.py install-source --timeout 30 \
@@ -134,8 +165,7 @@ python3 scripts/proof_loop.py install-source --timeout 30 \
 
 python3 scripts/proof_loop.py command --timeout 300 \
   --log "$RUN_ROOT/import-compile.log" -- \
-  "$UNITY_CLI" --no-banner --non-interactive run "$UNITY_PROJECT" \
-  -- -batchmode -quit
+  "$UNITY_CLI" --no-banner --non-interactive run "$UNITY_PROJECT"
 ```
 
 Receipts must prove this exact order: selected-host publish, atomic manifest update, successful package resolution and lock, declared Runtime/Editor source install into `Assets/UnitySkills`, then import/compile with zero importer/compiler errors. Initial `install-source` refuses a missing/drifted lock, extra staged file, destination collision, or C# already placed before the lock.
@@ -217,13 +247,15 @@ python3 scripts/proof_loop.py command --timeout 900 \
   -o "$RUN_ROOT/build-release"
 ```
 
-Resolve and append the produced executable paths to the environment receipt:
+Resolve and append the produced executable and runtime paths to the
+environment receipt:
 
 ```bash
-: "${DEV_PLAYER_EXECUTABLE:?set from the Development build result}"
-: "${RELEASE_PLAYER_EXECUTABLE:?set from the release build result}"
-: "${BRIDGE_PORT:?set one unused loopback port from 1 to 65535}"
-: "${INSPECTOR:?set the named human inspector}"
+DEV_PLAYER_EXECUTABLE="${DEV_PLAYER_EXECUTABLE:?set from the Development build result}"
+RELEASE_PLAYER_EXECUTABLE="${RELEASE_PLAYER_EXECUTABLE:?set from the release build result}"
+DEV_PLAYER_RUNTIME_PATH="${DEV_PLAYER_RUNTIME_PATH:?set to the Development .app/runtime descriptor root}"
+RELEASE_PLAYER_RUNTIME_PATH="${RELEASE_PLAYER_RUNTIME_PATH:?set to the release .app/runtime descriptor root}"
+INSPECTOR="${INSPECTOR:?set the named human inspector}"
 ```
 
 ### 5. Probe Development and create deterministic proof
@@ -231,8 +263,9 @@ Resolve and append the produced executable paths to the environment receipt:
 ```bash
 python3 scripts/proof_loop.py verify --timeout 120 \
   --probe-timeout 5 \
+  --unity-cli "$UNITY_CLI" \
   --development-player "$DEV_PLAYER_EXECUTABLE" \
-  --bridge-port "$BRIDGE_PORT" \
+  --pipeline-runtime-path "$DEV_PLAYER_RUNTIME_PATH" \
   --frames "$RUN_ROOT/captures/frames" \
   --output "$RUN_ROOT/captures/proof.mp4" \
   --receipt "$RUN_ROOT/development-proof.json"
@@ -251,52 +284,67 @@ python3 scripts/proof_loop.py command --timeout 30 \
   "$RUN_ROOT/captures/proof-manual.mp4"
 ```
 
-The driver launches the Development player with `--bridge "$BRIDGE_PORT"` and absolute proof output, then opens four separate bounded loopback connections and records:
+The driver launches the Development player with `--frames-dir`, waits for
+`unity --json command --runtime-path ... runtime_status`, then records four
+bounded Pipeline commands:
 
-```json
-{"cmd":"ping"}
-{"cmd":"state"}
-{"cmd":"action","name":"proof_action","hold":0.2}
-{"cmd":"state"}
+```text
+runtime_status
+proof_state
+proof_action --hold 0.2
+proof_state
 ```
 
-Capture uses `Time.captureFramerate = 30` and `ScreenCapture.CaptureScreenshotAsTexture` in the Development player. It requires `frame000000.png` through `frame000449.png`, exactly 1280x720 at 30 fps with no gap/extra, a visible state change after `proof_action`, and a readable 15-second video. The proof verifier checks the frame/video inventory itself — the player exiting 0 means nothing; a missing, blank, or static proof blocks.
+Capture uses `Time.captureFramerate = 30` and
+`ScreenCapture.CaptureScreenshotAsTexture` in the Development player. It
+requires `frame000000.png` through `frame000449.png`, exactly 1280x720 at
+30 fps with no gap/extra, a visible state change after `proof_action`, and a
+readable 15-second video. The proof verifier checks the frame/video inventory
+itself — the player exiting 0 means nothing; a missing, blank, or static proof
+blocks.
 
 ### 6. Named Development watch and release interaction
 
-**Human action — Development:** `$INSPECTOR` opens the video in a local player, plays the complete 15 seconds at 1x, and inspects frames 0, 225, and 449. Record start/middle/end observations, action response, motion/camera/scale/material/animation/UI issues, playability, and `ACCEPT` or `FIX`. Blank/unreadable proof blocks; a recorded quirk may pass only when the proof remains usable and the game remains playable.
+**Human action — Development:** `$INSPECTOR` opens the video in a local player,
+plays the complete 15 seconds at 1x, and inspects frames 0, 225, and 449.
+Record start/middle/end observations, action response, motion/camera/scale/
+material/animation/UI issues, playability, and `ACCEPT` or `FIX`.
 
 ```bash
 python3 scripts/proof_loop.py release-session --timeout 60 start \
   --player "$RELEASE_PLAYER_EXECUTABLE" \
-  --player-arg=--bridge \
-  --player-arg="$BRIDGE_PORT" \
   --inspector "$INSPECTOR" \
   --receipt "$RUN_ROOT/release-session.json"
 ```
 
-`start` returns only after it records the exact live player PID and installs a 60-second stop guard.
+`start` returns only after it records the exact live player PID and installs a
+60-second stop guard.
 
-**Human action — release:** while that recorded PID is alive, `$INSPECTOR` focuses the release player, uses visible controls for at least 15 seconds, and records interaction, visible response, and playability in the session receipt.
+**Human action — release:** while that recorded PID is alive, `$INSPECTOR`
+focuses the release player, uses visible controls for at least 15 seconds, and
+records interaction, visible response, and playability in the session receipt.
 
-Prove bridge exclusion while the same release PID remains alive:
+Prove Pipeline exclusion while the same release PID remains alive:
 
 ```bash
 python3 scripts/proof_loop.py release-session --timeout 5 status \
   --receipt "$RUN_ROOT/release-session.json" --expect-alive
 
 python3 scripts/proof_loop.py probe --timeout 5 \
-  --host 127.0.0.1 --port "$BRIDGE_PORT" \
+  --unity-cli "$UNITY_CLI" \
+  --runtime-path "$RELEASE_PLAYER_RUNTIME_PATH" \
   --expect-refused \
   --require-live-receipt "$RUN_ROOT/release-session.json" \
-  --receipt "$RUN_ROOT/release-bridge-refused.json"
+  --receipt "$RUN_ROOT/release-pipeline-refused.json"
 
 python3 scripts/proof_loop.py release-session --timeout 10 stop \
   --receipt "$RUN_ROOT/release-session.json" \
-  --require-overlap "$RUN_ROOT/release-bridge-refused.json"
+  --require-overlap "$RUN_ROOT/release-pipeline-refused.json"
 ```
 
-The receipts must prove the requested `--bridge` argument, PID alive before and after the refusal probe, probe timestamp inside the PID lifetime, inspector interaction, and termination of only that recorded PID.
+The receipts must prove the requested Player path, PID alive before and after
+the refusal probe, probe timestamp inside the PID lifetime, inspector
+interaction, and termination of only that recorded PID.
 
 For `FIX`, return to the owning lane — publisher/asset source to `UNI-100`; guide/bridge/proof C# to `UNI-200` through the exact managed-source refresh/rollback path; runner or run procedure to `UNI-300`; docs only to `UNI-400` — then replay every downstream edge and create a new proof.
 

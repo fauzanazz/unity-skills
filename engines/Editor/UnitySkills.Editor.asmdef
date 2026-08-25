@@ -2,7 +2,8 @@
     "name": "UnitySkills.Editor",
     "rootNamespace": "UnitySkills.Editor",
     "references": [
-        "UnitySkills.Runtime"
+        "UnitySkills.Runtime",
+        "UnitySkills.Pipeline"
     ],
     "includePlatforms": [
         "Editor"

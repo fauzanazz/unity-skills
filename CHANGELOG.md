@@ -4,6 +4,28 @@ All notable changes to unity-skills, newest first. Commits are listed with
 their full subjects from the repository history; the UNI-400 entry is the
 documentation release this file is part of.
 
+## Unity Pipeline runner transport
+
+- `proof_loop.py verify` now launches the Development Player with
+  `--frames-dir` and drives readiness, state, and action through bounded
+  `unity --json command --runtime-path ...` calls.
+- `probe --expect-refused` can validate the absence of a Pipeline runtime
+  descriptor in a release Player.
+- Added `ProofPipelineBootstrap`, `ProofPipelineCommands`, and the isolated
+  `Runtime/Pipeline/UnitySkills.Pipeline.asmdef`; the generated proof scene
+  exposes `runtime_status`, `proof_state`, and `proof_action`.
+- The Unity Pipeline package (`com.unity.pipeline@0.5.0-exp.1`) is now a
+  proof-loop package dependency. The fixed-port TCP UnityBridge remains an
+  optional transport.
+
+## UnityBridge connection cleanup
+
+- `UnityBridge.ProcessPendingClients` now detects an orderly peer EOF with
+  `Socket.Poll(0, SelectMode.SelectRead)` plus zero available bytes. A client
+  that connects and closes without sending a command releases the single-client
+  slot on the next main-thread pump instead of waiting for the five-second
+  request deadline. Silent connected clients still use that deadline.
+
 ## UNI-400 — documentation and release record (feature/uni-400-docs)
 
 - Added the repository documentation set on top of `feature/uni-300-runner`

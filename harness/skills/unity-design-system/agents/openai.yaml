@@ -1,0 +1,4 @@
+interface:
+  display_name: "Unity Design System"
+  short_description: "Design and review maintainable Unity architecture."
+  default_prompt: "Use $unity-design-system to review this Unity project and turn its good and bad architecture patterns into maintainable design-system standards."

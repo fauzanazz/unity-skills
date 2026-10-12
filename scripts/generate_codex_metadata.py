@@ -52,8 +52,8 @@ def title_from_name(name: str) -> str:
 
 def write_openai_yaml(skill_dir: Path) -> None:
     skill_file = skill_dir / "SKILL.md"
-    if not skill_file.is_file():
-        return
+    if not skill_file.is_file() or (skill_dir / "agents" / "openai.yaml").is_file():
+        return  # no skill, or the skill ships its own hand-written metadata
 
     meta = parse_frontmatter(skill_file)
     name = str(meta.get("name") or skill_dir.name)

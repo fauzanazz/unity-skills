@@ -4,6 +4,23 @@ All notable changes to unity-skills, newest first. Commits are listed with
 their full subjects from the repository history; the UNI-400 entry is the
 documentation release this file is part of.
 
+## Agent harness (harness-port P0)
+
+- New `harness/` payload: the 7-agent omp roster (`agents/`, model pins Opus 5.5 for
+  Engineer/Director/SetBuilder/Staging, Sonnet 5.5 for Props/CameraLights/Proof), shared rules
+  (`rules/unity-harness.md` for every agent, `rules/unity-coordinator.md` for the main session),
+  six skills (`unity-video-proof` plus the scene-capture, stale-bake, C# tool-selection,
+  architecture, and design-system skills), and `tools/` (`unity-watchdog.sh`, `proof/motion_check.py`).
+- `publish.sh --layers proof-loop,harness` (default both). An explicit `--layers` is saved in the
+  consumer's `unity-harness.json`, which also supplies `unityProject`. omp gets `.omp/agents/` and
+  `.omp/rules/`. Other hosts get the skills and tools, and the shared rules are appended to the seeded manifest.
+- Every receipt path that is no longer published is deleted (hash-guarded), not only the
+  asset-gen and source prefixes.
+- `AGENTS.md`/`CLAUDE.md` is seeded only when absent and is no longer managed, so user edits survive.
+  The publisher no longer gitignores `.omp`, `.claude`, `.agents`, `.opencode`, or the manifest;
+  consumers commit the payload and the receipt.
+- `publish-smoke` now checks harness files by layer and that a user-edited manifest is unchanged after a republish.
+
 ## Unity Pipeline runner transport
 
 - `proof_loop.py verify` now launches the Development Player with

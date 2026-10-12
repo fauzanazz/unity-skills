@@ -383,20 +383,39 @@ def cmd_command(args, argv):
 # --------------------------------------------------------------------------
 
 
+HARNESS_ROSTER = ("camera-lights", "director", "engineer", "proof", "props", "set-builder", "staging")
+
+
 def _validate_host(target, cfg, host):
     errors = []
     target = Path(target)
-    if not (target / "unity.md").exists():
-        errors.append("guide unity.md missing")
-    if not (target / cfg["manifest"]).exists():
-        errors.append("host manifest %s missing" % cfg["manifest"])
-    for rel in STAGED_SOURCE_REQUIRED:
-        if not (target / rel).exists():
-            errors.append("staged source %s missing" % rel)
-    if not (target / cfg["skills_dir"] / "asset-gen" / "SKILL.md").exists():
-        errors.append("asset-gen SKILL.md missing")
-
     receipt = _load_json(target / ".unity-skills-publish.json")
+    # Receipts from before layers existed only carried the proof-loop payload.
+    layers = (receipt or {}).get("layers") or ["proof-loop"]
+    if "proof-loop" in layers or host != "omp":
+        if not (target / cfg["manifest"]).exists():
+            errors.append("host manifest %s missing" % cfg["manifest"])
+    if "proof-loop" in layers:
+        if not (target / "unity.md").exists():
+            errors.append("guide unity.md missing")
+        for rel in STAGED_SOURCE_REQUIRED:
+            if not (target / rel).exists():
+                errors.append("staged source %s missing" % rel)
+        if not (target / cfg["skills_dir"] / "asset-gen" / "SKILL.md").exists():
+            errors.append("asset-gen SKILL.md missing")
+    if "harness" in layers:
+        required = [
+            "%s/unity-video-proof/SKILL.md" % cfg["skills_dir"],
+            "tools/unity-harness/unity-watchdog.sh",
+            "tools/unity-harness/proof/motion_check.py",
+        ]
+        if host == "omp":
+            required += [".omp/rules/unity-harness.md", ".omp/rules/unity-coordinator.md"]
+            required += [".omp/agents/%s.md" % name for name in HARNESS_ROSTER]
+        for rel in required:
+            if not (target / rel).exists():
+                errors.append("harness %s missing" % rel)
+
     if receipt is None:
         errors.append(".unity-skills-publish.json missing/unreadable")
         return errors
@@ -460,6 +479,11 @@ def _publish_smoke_host(publisher, host, target, per_timeout):
     sibling = target / "user-sibling.txt"
     sentinel.write_bytes(b"sentinel-bytes-v1")
     sibling.write_bytes(b"sibling-bytes-v1")
+    # The host manifest is seeded once and then user-owned: a user edit must survive.
+    manifest = target / cfg["manifest"]
+    if manifest.exists():
+        manifest.write_bytes(manifest.read_bytes() + b"\n<!-- user edit -->\n")
+    manifest_bytes = manifest.read_bytes() if manifest.exists() else None
 
     r2 = run_bounded(
         [publisher, "--agent", host, "--out", str(target)],
@@ -487,6 +511,8 @@ def _publish_smoke_host(publisher, host, target, per_timeout):
         errors.append("managed inventory changed between publishes")
     if sentinel.read_bytes() != b"sentinel-bytes-v1" or sibling.read_bytes() != b"sibling-bytes-v1":
         errors.append("sentinel/sibling bytes changed across re-publish")
+    if (manifest.read_bytes() if manifest.exists() else None) != manifest_bytes:
+        errors.append("user-edited %s changed across re-publish" % cfg["manifest"])
 
     out["errors"] = errors
     return out

@@ -51,11 +51,14 @@ def make_frames(dir_path, count=450, w=1280, h=720, vary=True):
 
 
 def make_host_layout(target, host):
+    """Mirror publish.sh with the default layers (proof-loop, harness)."""
     cfg = pl.HOSTS[host]
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
     (target / "unity.md").write_text("# unity guide\n")
-    (target / cfg["manifest"]).write_text("# manifest\n")
+    manifest = target / cfg["manifest"]
+    if not manifest.exists():  # seeded once, never managed
+        manifest.write_text("# manifest\n")
     skill_dir = target / cfg["skills_dir"] / "asset-gen"
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text("# asset-gen skill\n")
@@ -71,10 +74,20 @@ def make_host_layout(target, host):
     (sr / "Runtime" / "Pipeline" / "UnitySkills.Pipeline.asmdef").write_text('{"name":"UnitySkills.Pipeline"}\n')
     (sr / "Editor" / "SceneBuilder.cs").write_text("// builder\n")
     (sr / "Editor" / "UnitySkills.Editor.asmdef").write_text('{"name":"UnitySkills.Editor"}\n')
+    harness = [
+        target / cfg["skills_dir"] / "unity-video-proof" / "SKILL.md",
+        target / "tools" / "unity-harness" / "unity-watchdog.sh",
+        target / "tools" / "unity-harness" / "proof" / "motion_check.py",
+    ]
+    if host == "omp":
+        harness += [target / ".omp" / "rules" / "unity-harness.md", target / ".omp" / "rules" / "unity-coordinator.md"]
+        harness += [target / ".omp" / "agents" / ("%s.md" % n) for n in pl.HARNESS_ROSTER]
+    for p in harness:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# %s\n" % p.name)
     managed = {}
     cands = [
         target / "unity.md",
-        target / cfg["manifest"],
         skill_dir / "SKILL.md",
         sr / "Runtime" / "UnityBridge.cs",
         sr / "Runtime" / "UnityBridge.asmdef",
@@ -84,7 +97,7 @@ def make_host_layout(target, host):
         sr / "Runtime" / "Pipeline" / "UnitySkills.Pipeline.asmdef",
         sr / "Editor" / "SceneBuilder.cs",
         sr / "Editor" / "UnitySkills.Editor.asmdef",
-    ]
+    ] + harness
     for p in cands:
         managed[str(p.relative_to(target))] = pl.sha256_file(p)
     pl._write_json(
@@ -93,6 +106,7 @@ def make_host_layout(target, host):
             "version": 1,
             "host": host,
             "engine": "unity",
+            "layers": ["proof-loop", "harness"],
             "runtime_asset_dir": "Assets/Game/GameAssets",
             "managed": managed,
         },
@@ -1719,6 +1733,27 @@ class TestPublishSmokeExtra(unittest.TestCase):
             pl._write_json(receipt, d)
             errors = pl._validate_host(str(t), pl.HOSTS["claude"], "claude")
             self.assertTrue(any("managed map empty" in e for e in errors))
+
+    def test_validate_host_harness_missing(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = Path(fd)
+            make_host_layout(t, "omp")
+            (t / ".omp" / "agents" / "proof.md").unlink()
+            errors = pl._validate_host(str(t), pl.HOSTS["omp"], "omp")
+            self.assertIn("harness .omp/agents/proof.md missing", errors)
+
+    def test_validate_host_harness_only_needs_no_proof_loop(self):
+        with tempfile.TemporaryDirectory() as fd:
+            t = Path(fd)
+            make_host_layout(t, "omp")
+            receipt = t / ".unity-skills-publish.json"
+            d = json.loads(receipt.read_text())
+            d["layers"] = ["harness"]
+            d["managed"].pop("unity.md")
+            pl._write_json(receipt, d)
+            (t / "unity.md").unlink()
+            (t / "AGENTS.md").unlink()
+            self.assertEqual(pl._validate_host(str(t), pl.HOSTS["omp"], "omp"), [])
 
     def test_publish1_failure(self):
         with mock.patch("proof_loop.run_bounded", return_value=_ok_run(exit=1)):

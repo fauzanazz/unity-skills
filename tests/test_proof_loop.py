@@ -78,6 +78,8 @@ def make_host_layout(target, host):
         target / cfg["skills_dir"] / "unity-video-proof" / "SKILL.md",
         target / "tools" / "unity-harness" / "unity-watchdog.sh",
         target / "tools" / "unity-harness" / "proof" / "motion_check.py",
+        target / "tools" / "unity-harness" / "proof.sh",
+        sr / "Editor" / "Harness" / "ProofRecorder.cs",
     ]
     if host == "omp":
         harness += [target / ".omp" / "rules" / "unity-harness.md", target / ".omp" / "rules" / "unity-coordinator.md"]
@@ -1837,6 +1839,24 @@ class TestParserAndCleanupExtra(unittest.TestCase):
                     with mock.patch("proof_loop._reap", side_effect=lambda pid: None):
                         stopped = pl._stop_recorded_children(rr)
             self.assertEqual(stopped, [111, 222, 333])
+
+    def test_pipeline_ok_accepts_both_envelopes(self):
+        self.assertTrue(pl._pipeline_ok({"success": True, "data": {"success": True, "result": {}}}))  # <=0.6
+        self.assertTrue(pl._pipeline_ok({"success": True, "data": {"command": "x", "result": {}}}))  # 0.7
+        self.assertFalse(pl._pipeline_ok({"success": True, "data": {"success": False}}))
+        self.assertFalse(pl._pipeline_ok({"success": False, "data": {"result": {}}}))
+
+
+class TestPublishLayerSwitch(unittest.TestCase):
+    def test_dropping_a_layer_leaves_no_empty_dirs(self):
+        publish = str(TESTS_DIR.parent / "publish.sh")
+        with tempfile.TemporaryDirectory() as fd:
+            for layers in ("proof-loop,harness", "proof-loop"):
+                subprocess.run([publish, "--agent", "omp", "--layers", layers, fd],
+                               check=True, capture_output=True, timeout=120)
+            empty = [str(p.relative_to(fd)) for p in Path(fd).rglob("*") if p.is_dir() and not any(p.iterdir())]
+            self.assertEqual(empty, [])
+            self.assertFalse((Path(fd) / ".omp" / "agents").exists())
 
 
 if __name__ == "__main__":

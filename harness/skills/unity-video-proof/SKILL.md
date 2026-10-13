@@ -14,6 +14,8 @@ dir, fps, audio), that wins; this skill is the default.
 - `tools/unity-harness/proof.sh <slug> <seconds> [cams]`: enters Play, asserts Play Mode and the expected scene, records,
   waits for `done.txt` (Play-state check every 5 s, 10-min cap), stops Play, encodes `<slug>.mp4` (cameras side by side)
   and `<slug>.gif`, then runs the motion check. Exits non-zero at the first failed step, one progress line per step.
+  Project hooks in `unity-harness.json`: `proofCommand` (an adapter command replacing `proof_record`, same args),
+  `prePlayEval` (C# run before Play); env `PROOF_ARGS` passes extra adapter args (e.g. `--start 50`).
 - Underneath it: the Editor command `unity command proof_record --out <dir> --seconds <s> --cameras Main,OverviewCam`
   (`UnitySkills.Harness.Editor.ProofRecorder`, Play Mode only). It writes `<dir>/<cam>/%04d.png`, `done.txt`
   (`ok frames=N late=L held=H`), `motion.csv`, and `motion_meshes.json`. `Main` = `Camera.main`; `OverviewCam` is created
@@ -48,6 +50,10 @@ Defaults: cameras `Main,OverviewCam`, 24 fps, output `${UNITY_PROJECT}/Proof/<sl
 ## Gotchas
 
 - Delete old PNGs in `Proof/<slug>/<cam>/` before reusing a slug; a shorter rerun leaves the previous run's tail frames.
+- `proof.sh` stops the Play Mode it entered on any normal exit, but a SIGKILL (e.g. an outer timeout) skips that, and
+  the next run refuses with `Editor already in Play Mode; stop it first`. Run `unity command editor_stop` (only for
+  Play Mode your own killed run started), then retry.
+- `done.txt` may carry extra fields (`held=N`); parse it by prefix (`ok frames=N late=0`), not exact match.
 - `capture_game_view --save_path` must be inside the project and lands under `Assets/`; use the recorder instead.
 - Need audio or lip sync in step with frames? Record in real-time mode (stepped capture runs faster than real time).
 - Visual review comes first: read the frames yourself. The motion check only adds timestamps to look at; its numbers

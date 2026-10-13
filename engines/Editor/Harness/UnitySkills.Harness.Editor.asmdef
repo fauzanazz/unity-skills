@@ -1,0 +1,26 @@
+{
+    "name": "UnitySkills.Harness.Editor",
+    "rootNamespace": "UnitySkills.Harness.Editor",
+    "references": [
+        "Unity.Pipeline",
+        "Unity.RenderPipelines.Core.Runtime",
+        "Unity.RenderPipelines.Universal.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.render-pipelines.universal",
+            "expression": "",
+            "define": "UNITY_SKILLS_URP"
+        }
+    ],
+    "noEngineReferences": false
+}

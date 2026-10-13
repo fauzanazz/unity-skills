@@ -5,9 +5,10 @@ alwaysApply: true
 
 # Unity harness rules
 
-- First read `AGENTS.md` and `PROJECT_MAP.md` at the repo root if present (project paths, shell conventions, POV camera,
-  proof procedure), then apply the `status: active` entries in `docs/learnings.yaml` if it exists. They override these
-  rules where they conflict.
+- First read `AGENTS.md` at the repo root and `${UNITY_PROJECT}/PROJECT_MAP.md` if present (project paths, shell
+  conventions, POV camera, proof procedure; per-area pages from `${UNITY_PROJECT}/docs/wiki/index.md`), then apply the
+  `status: active` entries in `${UNITY_PROJECT}/docs/learnings.yaml` if it exists. They override these rules where they
+  conflict. Numbers between `<!-- gen:start -->` markers come from `tools/unity-harness/docs/wiki.py gen`; never hand-edit them.
 - The Unity project is `${UNITY_PROJECT}` (relative to the repo root). Run `unity command ...` from there; pass
   `--project-path <abs path>` (or set `UNITY_PROJECT_PATH`) when more than one Editor runs.
 - `unity command eval '<C#>'`: single-quote the snippet, use only double quotes inside (no C# char literals). Fully qualify

@@ -37,7 +37,7 @@ recorded:
 | `UNITY_PROJECT_TEMPLATE` | `com.unity.template.urp-blank` |
 | `GLTFAST_PACKAGE` | `6.19.0` |
 | `NEWTONSOFT_PACKAGE` | `3.2.2` |
-| `PIPELINE_PACKAGE` | `0.5.0-exp.1` |
+| `PIPELINE_PACKAGE` | `0.7.0-exp.1` |
 | `FFMPEG` / `FFPROBE` | `/opt/homebrew/bin/ffmpeg` / `/opt/homebrew/bin/ffprobe` |
 | `INSPECTOR` | `fauzan` (named human) |
 | `UNITY_PROJECT` | `$RUN_ROOT/UnitySkillsProof` (a `$RUN_ROOT` descendant) |
@@ -79,17 +79,56 @@ byte-identical managed inventory, sentinel, and sibling bytes on the second
 pass. In the exercised run the pre- and post-proof smokes were both byte-
 identical across all four hosts (`unity.md` hash `d05dac0d…`).
 
+### Layers
+
+`--layers proof-loop,harness` (default; an explicit choice is persisted in
+`<target>/unity-harness.json` under `"layers"`). The table above is the
+`proof-loop` layer. The `harness` layer adds the agent harness:
+
+| Payload | `omp` | `claude` | `codex` | `opencode` |
+|---|---|---|---|---|
+| roster (7 agents) | `.omp/agents/*.md` | — | — | — |
+| rules | `.omp/rules/unity-{harness,coordinator}.md` | section of seeded `CLAUDE.md` | section of seeded `AGENTS.md` | section of seeded `AGENTS.md` |
+| harness skills | `.omp/skills/<name>/` | `.claude/skills/<name>/` | `.agents/skills/<name>/` | `.opencode/skills/<name>/` |
+| tools (`proof.sh`, `unity-watchdog.sh`, `proof/`, `docs/`, `atlas/` prefab atlas) | `tools/unity-harness/` | same | same | same |
+| ProofRecorder C# | `.unity-skills/source/Editor/Harness/` (installed by `install-source`) | same | same | same |
+| seeded once, user-owned | `<unityProject>/PROJECT_MAP.md`, `docs/learnings.yaml`, `docs/wiki/{index,AGENTS}.md`; a "Project facts" section (`harness/templates/AGENTS.md`) in the seeded manifest | same | same | same |
+
+Managed paths are tracked in the receipt like the rest; seeded files are copied
+only when absent and never overwritten. `<unityProject>` is `unityProject` in
+`unity-harness.json` (default `.`). After publishing, run
+`uv run --script tools/unity-harness/docs/wiki.py gen` to fill the
+`PROJECT_MAP.md` counts; see `tools/unity-harness/docs/README.md`.
+
+The opt-in `scenario` layer (`--with-scenario`, or `scenario` in `--layers`; needs `harness`) adds the
+`scenario-video-proof` and `unity-blender-environment-pipeline` skills (per-host skills dir) and
+`tools/unity-harness/scenario/` on every host: `kimodo/` (text-to-motion batch, fetch, loop trim, GIF/posture
+checks; `KIMODO_HOST` required), `voice/gen_voice.py` (placeholder voices from `unity-harness.json`
+`scenario.voices`: speaker -> `say`, `locale`, `pitch`, `tempo`; `"default"` fills the rest), and
+`proof/mux_audio.py` (mixes a spec's audio cues onto a proof MP4). `--with-scenario` persists like `--layers`.
+
 ## 3. Connected bootstrap order (package-first)
+
+`unity-skill [--agent omp] <name>` runs this whole order for a new project
+(install it once: `ln -s "$PWD/unity-skill" ~/.local/bin/unity-skill`). It
+creates `<name>` from `com.unity.template.urp-blank`, copies
+`harness/templates/unity-harness.json` to `<name>/unity-harness.json`, runs
+steps 1–3, then installs the Unity CLI skill (`unity skill install codex
+--local` → `.agents/skills/unity-cli`; `claude-code` → `.claude/skills/` for
+`--agent claude`), writes `.omp/config.yml` (`ignoredSkills: ponytail*`,
+`includeSkills: unity-*, asset-gen`) for omp, runs `git init -b main` + `git lfs track '*.fbx' '*.wav'
+'*.png' '*.psd'` + `wiki.py gen`, commits once (refusing a tracked `Library/`),
+and opens the Editor (`UNITY_SKILL_OPEN=0` skips it).
 
 C# never enters `Assets/` before the package lock exists:
 
-1. **Publish one host** (exercised: `PROOF_AGENT=claude`):
+1. **Publish one host** (exercised: `--agent claude`):
    `./publish.sh --agent claude --out "$UNITY_PROJECT"`.
 2. **Lock packages** — `packages` atomically updates the manifest and requires
    a written `packages-lock.json` (exercised:
    `com.unity.cloud.gltfast@6.19.0`,
    `com.unity.nuget.newtonsoft-json@3.2.2`, and
-   `com.unity.pipeline@0.5.0-exp.1`).
+   `com.unity.pipeline@0.7.0-exp.1`).
 3. **Install source** — `install-source` refuses a missing/drifted lock, an
    extra staged file, a destination collision, or C# already placed before the
    lock, then installs `Assets/UnitySkills/{Runtime,Editor}` and runs

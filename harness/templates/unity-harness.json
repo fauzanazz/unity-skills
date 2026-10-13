@@ -1,0 +1,9 @@
+{
+  "unityProject": ".",
+  "layers": ["proof-loop", "harness"],
+  "docs": {
+    "genDocs": ["PROJECT_MAP.md", "AGENTS.md"],
+    "model": "opencode-go/deepseek-v4.1-flash"
+  },
+  "scenario": { "voices": { "default": { "say": "Samantha", "locale": "en_US", "pitch": 0 } } }
+}

@@ -51,10 +51,11 @@ Unity batch mode exits **0 even when the method wrote nothing** — a bad import
 ## Runtime control (Unity Pipeline)
 
 The proof loop controls a Development Player through Unity Pipeline's
-authenticated runtime server. `ProofPipelineBootstrap` creates exactly one
-`RuntimePipelineManager` in the generated scene. It is inert in release builds.
+authenticated runtime server. `SceneBuilder` turns on the project's
+`RuntimePipelineConfig.enableInBuilds` and `ProofPipelineBootstrap` starts the
+server through `RuntimePipelineBootstrap`. It is inert in release builds.
 
-- Install `com.unity.pipeline@0.5.0-exp.1` before importing the source.
+- Install `com.unity.pipeline@0.7.0-exp.1` before importing the source.
 - The runtime server binds IPv4 loopback, writes
   `.unity-pipeline-runtime-port` beside the Player, and requires its bearer
   token. The CLI discovers the descriptor with `--runtime-path`.
@@ -223,14 +224,14 @@ python3 scripts/proof_loop.py command --timeout 1800 \
 python3 scripts/proof_loop.py command --timeout 300 \
   --log "$RUN_ROOT/generate.log" -- \
   "$UNITY_CLI" --no-banner --non-interactive run "$UNITY_PROJECT" \
-  --executeMethod UnitySkills.Editor.SceneBuilder.Generate \
-  -- -batchmode -quit
+  --log-file "$RUN_ROOT/generate.editor.log" \
+  -- -executeMethod UnitySkills.Editor.SceneBuilder.Generate
 
 python3 scripts/proof_loop.py command --timeout 300 \
   --log "$RUN_ROOT/validate.log" -- \
   "$UNITY_CLI" --no-banner --non-interactive run "$UNITY_PROJECT" \
-  --executeMethod UnitySkills.Editor.SceneBuilder.Validate \
-  -- -batchmode -quit
+  --log-file "$RUN_ROOT/validate.editor.log" \
+  -- -executeMethod UnitySkills.Editor.SceneBuilder.Validate
 
 python3 scripts/proof_loop.py command --timeout 900 \
   --log "$RUN_ROOT/build-development.log" -- \

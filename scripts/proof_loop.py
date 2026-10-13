@@ -384,6 +384,7 @@ def cmd_command(args, argv):
 
 
 HARNESS_ROSTER = ("camera-lights", "director", "engineer", "proof", "props", "set-builder", "staging")
+SCENARIO_TOOLS = ("kimodo/loop_trim.py", "kimodo/remote/bvh2fbx.py", "voice/gen_voice.py", "proof/mux_audio.py")
 
 
 def _validate_host(target, cfg, host):
@@ -408,6 +409,8 @@ def _validate_host(target, cfg, host):
             "%s/unity-video-proof/SKILL.md" % cfg["skills_dir"],
             "tools/unity-harness/unity-watchdog.sh",
             "tools/unity-harness/proof/motion_check.py",
+            "tools/unity-harness/proof.sh",
+            ".unity-skills/source/Editor/Harness/ProofRecorder.cs",
         ]
         if host == "omp":
             required += [".omp/rules/unity-harness.md", ".omp/rules/unity-coordinator.md"]
@@ -415,6 +418,12 @@ def _validate_host(target, cfg, host):
         for rel in required:
             if not (target / rel).exists():
                 errors.append("harness %s missing" % rel)
+    if "scenario" in layers:
+        required = ["%s/scenario-video-proof/SKILL.md" % cfg["skills_dir"]]
+        required += ["tools/unity-harness/scenario/%s" % rel for rel in SCENARIO_TOOLS]
+        for rel in required:
+            if not (target / rel).exists():
+                errors.append("scenario %s missing" % rel)
 
     if receipt is None:
         errors.append(".unity-skills-publish.json missing/unreadable")
@@ -453,7 +462,7 @@ def _publish_smoke_host(publisher, host, target, per_timeout):
     errors = []
 
     r1 = run_bounded(
-        [publisher, "--agent", host, "--out", str(target)],
+        [publisher, "--agent", host, "--with-scenario", "--out", str(target)],
         per_timeout,
         str(target / "publish-1.log"),
         label="publish-smoke",
@@ -485,6 +494,7 @@ def _publish_smoke_host(publisher, host, target, per_timeout):
         manifest.write_bytes(manifest.read_bytes() + b"\n<!-- user edit -->\n")
     manifest_bytes = manifest.read_bytes() if manifest.exists() else None
 
+    # Plain republish: the persisted layers must keep the scenario payload (inventory compared below).
     r2 = run_bounded(
         [publisher, "--agent", host, "--out", str(target)],
         per_timeout,
@@ -826,8 +836,8 @@ def cmd_install_source(args, argv):
     rec["lock"] = str(lock_path)
 
     if args.refresh:
-        if not args.unity_cli:
-            rec["errors"] = ["--unity-cli is required with --refresh"]
+        if not args.unity_cli or not args.prior_receipt:
+            rec["errors"] = ["--unity-cli and --prior-receipt are required with --refresh"]
             rec["exit"] = 2
             rec["duration"] = _elapsed(start)
             print(json.dumps(rec))
@@ -927,7 +937,9 @@ def _pipeline_ok(payload):
     if not isinstance(payload, dict) or payload.get("success") is not True:
         return False
     data = payload.get("data")
-    return isinstance(data, dict) and data.get("success") is True
+    # Pipeline <=0.6 nests its own "success"; 0.7 (CLI 1.0 beta.12) drops it and
+    # signals failure only through the outer flag.
+    return isinstance(data, dict) and data.get("success", True) is True
 
 
 def _pipeline_result(payload):

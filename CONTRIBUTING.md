@@ -43,7 +43,7 @@ verify the artifacts you asked for:
 
 The proof loop uses Unity Pipeline's authenticated runtime server:
 
-- Install `com.unity.pipeline@0.5.0-exp.1` and add the generated
+- Install `com.unity.pipeline@0.7.0-exp.1` and add the generated
   `ProofPipelineBootstrap` component. It creates one
   `RuntimePipelineManager` with an auto-assigned loopback port in Development
   builds only.

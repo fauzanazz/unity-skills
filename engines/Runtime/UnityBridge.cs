@@ -52,7 +52,6 @@ namespace UnitySkills
         private static Func<Dictionary<string, object>> _stateProvider;
         private static int _boundPort;
         private static bool _activeClient;
-        private static string _startReason;
 
         private sealed class PendingClient
         {
@@ -107,7 +106,6 @@ namespace UnitySkills
             _stateProvider = null;
             _boundPort = 0;
             _activeClient = false;
-            _startReason = null;
         }
 
         private static void StartFromCommandLine()
@@ -137,7 +135,6 @@ namespace UnitySkills
                 _listener = new TcpListener(IPAddress.Loopback, port);
                 _listener.Start();
                 _boundPort = port;
-                _startReason = "loopback";
 
                 var driver = new GameObject("[UnityBridgeDriver]");
                 driver.AddComponent<UnityBridgeDriver>();

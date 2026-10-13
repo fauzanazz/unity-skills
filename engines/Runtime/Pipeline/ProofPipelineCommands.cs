@@ -14,7 +14,7 @@ namespace UnitySkills
         [CliCommand("proof_state", "Return the generated proof game's observable state.", MainThreadRequired = true, RuntimeOnly = true, Tags = new[] { "runtime" })]
         public static Dictionary<string, object> State()
         {
-            var proof = Object.FindFirstObjectByType<ProofGame>();
+            var proof = Object.FindAnyObjectByType<ProofGame>();
             return proof == null
                 ? new Dictionary<string, object> { { "error", "ProofGame not found" } }
                 : proof.GetPipelineState();
@@ -24,7 +24,7 @@ namespace UnitySkills
         public static Dictionary<string, object> Action(
             [CliArg("hold", "Hold duration in seconds (0..10).", Required = false)] float hold = 0.2f)
         {
-            var proof = Object.FindFirstObjectByType<ProofGame>();
+            var proof = Object.FindAnyObjectByType<ProofGame>();
             if (proof == null)
                 return new Dictionary<string, object> { { "error", "ProofGame not found" } };
 

@@ -243,6 +243,13 @@ namespace UnitySkills.Editor
             cube.AddComponent<UnitySkills.ProofGame>();
             var pipeline = new GameObject("[ProofPipelineBootstrap]");
             pipeline.AddComponent<UnitySkills.ProofPipelineBootstrap>();
+            var pipelineConfig = Unity.Pipeline.Config.RuntimePipelineConfig.Load()
+                ?? ScriptableObject.CreateInstance<Unity.Pipeline.Config.RuntimePipelineConfig>();
+            if (!pipelineConfig.enableInBuilds)
+            {
+                pipelineConfig.enableInBuilds = true; // Development builds only: Pipeline 0.7 strips it from release
+                pipelineConfig.Save();
+            }
 
 
             PlaceGeneratedPrefabs();
@@ -344,15 +351,27 @@ namespace UnitySkills.Editor
         {
             string output = ReadOutputPath();
             if (string.IsNullOrEmpty(output))
-                throw new BuildFailedException("SceneBuilder: no -o output path supplied to the build method");
+                throw new BuildFailedException("SceneBuilder: no -buildOutput path supplied (unity build -o <path>)");
             if (!File.Exists(ToFullPath(LiveScenePath)))
                 throw new BuildFailedException("SceneBuilder: generated playable scene missing at " + LiveScenePath);
 
-            var report = BuildPipeline.BuildPlayer(
-                new[] { LiveScenePath },
-                output,
-                BuildTargetFromArgs(),
-                options);
+            // Pipeline 0.7's build processor reads EditorUserBuildSettings.development, not the
+            // BuildOptions passed here; without this a Development player ships without its server.
+            bool wasDevelopment = EditorUserBuildSettings.development;
+            EditorUserBuildSettings.development = (options & BuildOptions.Development) != 0;
+            BuildReport report;
+            try
+            {
+                report = BuildPipeline.BuildPlayer(
+                    new[] { LiveScenePath },
+                    output,
+                    BuildTargetFromArgs(),
+                    options);
+            }
+            finally
+            {
+                EditorUserBuildSettings.development = wasDevelopment;
+            }
 
             if (report.summary.result != BuildResult.Succeeded)
                 throw new BuildFailedException(
@@ -407,11 +426,12 @@ namespace UnitySkills.Editor
                 go.transform.localScale *= 2f / longest;
         }
 
+        // `unity build -o <path> --target <t>` forwards these as -buildOutput / -buildTarget.
         private static string ReadOutputPath()
         {
             string[] args = Environment.GetCommandLineArgs();
             for (int i = 0; i < args.Length - 1; i++)
-                if (args[i] == "-o" && !string.IsNullOrEmpty(args[i + 1]))
+                if (args[i] == "-buildOutput" && !string.IsNullOrEmpty(args[i + 1]))
                     return args[i + 1];
             return null;
         }
@@ -420,7 +440,7 @@ namespace UnitySkills.Editor
         {
             string[] args = Environment.GetCommandLineArgs();
             for (int i = 0; i < args.Length - 1; i++)
-                if (args[i] == "-target" && Enum.TryParse(args[i + 1], true, out BuildTarget target))
+                if (args[i] == "-buildTarget" && Enum.TryParse(args[i + 1], true, out BuildTarget target))
                     return target;
             return EditorUserBuildSettings.activeBuildTarget;
         }

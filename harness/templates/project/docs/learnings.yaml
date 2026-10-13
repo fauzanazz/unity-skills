@@ -1,0 +1,3 @@
+# Project learnings. Agents apply status: active entries; see ${HARNESS_TOOLS}/docs/README.md.
+# Entries are added one at a time by `learn.py ingest|mine` (status: proposed) and promoted with `learn.py accept <id>`.
+learnings: []

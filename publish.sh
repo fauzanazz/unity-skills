@@ -2,18 +2,21 @@
 # Publish the unity-skills payload into a target consumer Unity project.
 #
 # Usage:
-#   ./publish.sh --agent claude|codex|opencode|omp [--layers proof-loop,harness] --out <dir>
-#   ./publish.sh --agent claude|codex|opencode|omp [--layers proof-loop,harness] <dir>
+#   ./publish.sh --agent claude|codex|opencode|omp [--layers proof-loop,harness[,scenario]] [--with-scenario] --out <dir>
+#   ./publish.sh --agent claude|codex|opencode|omp [--layers proof-loop,harness[,scenario]] [--with-scenario] <dir>
 #
 # Layers: proof-loop (asset-gen skill, unity.md, UNI-200 C# staged under
-# .unity-skills/source/, the runtime manifest) and harness (harness skills,
-# tools/unity-harness/, and for omp the .omp/agents roster + .omp/rules).
+# .unity-skills/source/, the runtime manifest), harness (harness skills,
+# tools/unity-harness/, the ProofRecorder C# staged under .unity-skills/source/Editor/Harness/,
+# and for omp the .omp/agents roster + .omp/rules), and scenario (opt-in, needs harness:
+# scenario skills + tools/unity-harness/scenario/). --with-scenario adds scenario to the selected layers.
 # --layers is persisted in <dir>/unity-harness.json; without it the config's
 # "layers" apply, else proof-loop,harness. NON-DESTRUCTIVE: every managed path
 # is compared to its prior hash in .unity-skills-publish.json, unrecorded or
 # hash-changed paths abort before any write, and receipt paths no longer
 # published are deleted. The host manifest (AGENTS.md/CLAUDE.md) is seeded only
-# when absent and is never managed. User files are left unchanged.
+# when absent and is never managed; so are the harness docs seeds (PROJECT_MAP.md,
+# docs/learnings.yaml, docs/wiki/{index,AGENTS}.md under unityProject). User files are left unchanged.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -24,7 +27,7 @@ OUT=""
 LAYERS_ARG=""
 
 usage() {
-    sed -n '2,16p' "$0" >&2
+    sed -n '2,19p' "$0" >&2
 }
 
 while [ $# -gt 0 ]; do
@@ -32,6 +35,7 @@ while [ $# -gt 0 ]; do
         --agent)  AGENT="${2:-}";      shift 2 ;;
         --out)    OUT="${2:-}";        shift 2 ;;
         --layers) LAYERS_ARG="${2:-}"; shift 2 ;;
+        --with-scenario) WITH_SCENARIO=1; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "error: unknown option $1" >&2; usage; exit 1 ;;
         *)
@@ -107,11 +111,18 @@ UNITY_PROJECT="$(cfg unityProject .)"
 [ -n "$LAYERS" ] || { echo "error: no layers selected" >&2; exit 1; }
 for layer in ${LAYERS//,/ }; do
     case "$layer" in
-        proof-loop|harness) ;;
-        *) echo "error: unknown layer '$layer' (expected proof-loop, harness)" >&2; exit 1 ;;
+        proof-loop|harness|scenario) ;;
+        *) echo "error: unknown layer '$layer' (expected proof-loop, harness, scenario)" >&2; exit 1 ;;
     esac
 done
 has_layer() { case ",$LAYERS," in *",$1,"*) return 0 ;; esac; return 1; }
+if [ -n "${WITH_SCENARIO:-}" ] && ! has_layer scenario; then
+    LAYERS="$LAYERS,scenario"
+    LAYERS_ARG="$LAYERS"  # persisted below, so a plain republish keeps the scenario files
+fi
+if has_layer scenario && ! has_layer harness; then
+    echo "error: layer scenario needs harness (its skills and tools build on proof.sh)" >&2; exit 1
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -131,12 +142,14 @@ if has_layer proof-loop; then
     cp "$REPO_ROOT/engines/$ENGINE_GUIDE_FILE" "$STAGE/$ENGINE_GUIDE_FILE"
     mkdir -p "$STAGE/$SOURCE_DIR_REL"
     rsync -a "$REPO_ROOT/engines/Runtime/" "$STAGE/$SOURCE_DIR_REL/Runtime/"
-    rsync -a "$REPO_ROOT/engines/Editor/" "$STAGE/$SOURCE_DIR_REL/Editor/"
+    rsync -a --exclude='Harness/' "$REPO_ROOT/engines/Editor/" "$STAGE/$SOURCE_DIR_REL/Editor/"
 fi
 
 if has_layer harness; then
     rsync -a --exclude='__pycache__/' "$REPO_ROOT/harness/skills/" "$SKILLS/"
     rsync -a --exclude='__pycache__/' "$REPO_ROOT/harness/tools/" "$STAGE/tools/unity-harness/"
+    mkdir -p "$STAGE/$SOURCE_DIR_REL/Editor"
+    rsync -a "$REPO_ROOT/engines/Editor/Harness/" "$STAGE/$SOURCE_DIR_REL/Editor/Harness/"
     if [ "$AGENT" = "omp" ]; then
         rsync -a "$REPO_ROOT/harness/agents/" "$STAGE/.omp/agents/"
         rsync -a "$REPO_ROOT/harness/rules/" "$STAGE/.omp/rules/"
@@ -148,6 +161,20 @@ if has_layer harness; then
              skip && $0=="" {next} {skip=0; print}' \
             "$REPO_ROOT/harness/rules/unity-harness.md" >> "$SEED/$MANIFEST"
     fi
+    # Project facts the roster reads first (POV camera, proof procedure, lane folders).
+    [ -s "$SEED/$MANIFEST" ] && printf '\n' >> "$SEED/$MANIFEST"
+    cat "$REPO_ROOT/harness/templates/AGENTS.md" >> "$SEED/$MANIFEST"
+    # User-owned docs (PROJECT_MAP.md, docs/learnings.yaml, docs/wiki/{index,AGENTS}.md): seeded into the
+    # Unity project only when absent (step 5), never managed.
+    rsync -a "$REPO_ROOT/harness/templates/project/" "$SEED/project/"
+    HARNESS_TOOLS="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' \
+        "$TARGET/tools/unity-harness" "$TARGET/$UNITY_PROJECT")"
+    python3 "$HELPERS/render_dir.py" "$SEED/project" "HARNESS_TOOLS=$HARNESS_TOOLS"
+fi
+
+if has_layer scenario; then
+    rsync -a --exclude='__pycache__/' "$REPO_ROOT/scenario/skills/" "$SKILLS/"
+    rsync -a --exclude='__pycache__/' "$REPO_ROOT/scenario/tools/" "$STAGE/tools/unity-harness/scenario/"
 fi
 
 python3 "$HELPERS/render_dir.py" "$SKILLS" \
@@ -289,11 +316,24 @@ done < "$managed_list"
 while IFS= read -r rel; do
     rm -f -- "$TARGET/$rel"
     echo "Removed stale $rel"
+    # Prune parents the delete emptied; rmdir refuses non-empty dirs, so user files stop it.
+    d="$(dirname "$rel")"
+    while [ "$d" != "." ] && rmdir -- "$TARGET/$d" 2>/dev/null; do d="$(dirname "$d")"; done
 done < "$TMP/to_delete.list"
 
 if [ -s "$SEED/$MANIFEST" ] && [ ! -e "$TARGET/$MANIFEST" ]; then
     cp "$SEED/$MANIFEST" "$TARGET/$MANIFEST"
     echo "Seeded $MANIFEST"
+fi
+
+if [ -d "$SEED/project" ]; then
+    while IFS= read -r rel; do
+        dst="$TARGET/$UNITY_PROJECT/$rel"
+        [ -e "$dst" ] && continue
+        mkdir -p "$(dirname "$dst")"
+        cp "$SEED/project/$rel" "$dst"
+        echo "Seeded $UNITY_PROJECT/$rel"
+    done < <(cd "$SEED/project" && find . -type f | sed 's|^\./||' | sort)
 fi
 
 # --- 6. Persist an explicit --layers choice in the user-owned config. ---
@@ -318,25 +358,46 @@ echo "Wrote $RECEIPT_REL"
 
 # --- 8. Add missing ignore lines without duplicates. The managed payload, the
 # manifest, and the receipt are committed so teammates get them on clone.
-GITIGNORE_ADD="$TMP/gitignore-add"
+# Unity paths go to the Unity project's .gitignore (a nested project may be its own repo); repo-level ones to the root.
+UNITY_IGNORE="$TMP/gitignore-unity"
+ROOT_IGNORE="$TMP/gitignore-root"
 {
     printf '%s\n' 'Library/' 'Temp/' 'Obj/' 'Logs/' 'Builds/'
     if has_layer proof-loop; then
-        printf '%s\n' '.unity-skills' \
-            'Assets/Game/GameAssets/' 'Assets/Game/Generated/' \
+        printf '%s\n' 'Assets/Game/GameAssets/' 'Assets/Game/Generated/' \
             'Assets/Game/Generated.__staging__/' 'Assets/Game/Generated.__backup__/' \
             'Captures/'
     fi
-} > "$GITIGNORE_ADD"
+    if has_layer harness; then
+        printf '%s\n' 'Proof/'
+    fi
+} > "$UNITY_IGNORE"
+{
+    if has_layer proof-loop; then printf '%s\n' '.unity-skills'; fi
+    if has_layer harness; then printf '%s\n' '__pycache__/'; fi
+} > "$ROOT_IGNORE"
 
-if [ ! -f "$TARGET/.gitignore" ]; then
-    cp "$GITIGNORE_ADD" "$TARGET/.gitignore"
-    echo "Created .gitignore"
+add_ignores() {  # add_ignores <dir> <lines-file>; skips lines git already ignores there (e.g. via /[Ll]ibrary/)
+    local gi="$1/.gitignore" rel="${1#"$TARGET"}"
+    [ -s "$2" ] || return 0
+    if [ ! -f "$gi" ]; then
+        cp "$2" "$gi"
+        echo "Created .${rel}/.gitignore"
+    else
+        while IFS= read -r line; do
+            grep -qxF "$line" "$gi" || git -C "$1" check-ignore -q --no-index "$line" 2>/dev/null \
+                || printf '%s\n' "$line" >> "$gi"
+        done < "$2"
+        echo "Updated .${rel}/.gitignore"
+    fi
+}
+if [ "$UNITY_PROJECT" = "." ]; then
+    cat "$ROOT_IGNORE" >> "$UNITY_IGNORE"
+    add_ignores "$TARGET" "$UNITY_IGNORE"
 else
-    while IFS= read -r line; do
-        grep -qxF "$line" "$TARGET/.gitignore" || printf '%s\n' "$line" >> "$TARGET/.gitignore"
-    done < "$GITIGNORE_ADD"
-    echo "Updated .gitignore"
+    mkdir -p "$TARGET/$UNITY_PROJECT"
+    add_ignores "$TARGET/$UNITY_PROJECT" "$UNITY_IGNORE"
+    add_ignores "$TARGET" "$ROOT_IGNORE"
 fi
 
 echo "Done."

@@ -11,15 +11,9 @@ namespace UnitySkills
         private void Awake()
         {
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-            if (FindFirstObjectByType<Unity.Pipeline.RuntimePipelineManager>() != null)
-                return;
-
-            var serverObject = new GameObject("[UnityPipelineRuntime]");
-            var manager = serverObject.AddComponent<Unity.Pipeline.RuntimePipelineManager>();
-            manager.enableInBuilds = true;
-            manager.autoStart = true;
-            manager.port = 0;
-            DontDestroyOnLoad(serverObject);
+            // Pipeline 0.7+: the runtime server boots itself before scene load when
+            // RuntimePipelineConfig.enableInBuilds is on (SceneBuilder turns it on). Idempotent.
+            Unity.Pipeline.RuntimePipelineBootstrap.Bootstrap();
 #endif
         }
     }

@@ -4,6 +4,61 @@ All notable changes to unity-skills, newest first. Commits are listed with
 their full subjects from the repository history; the UNI-400 entry is the
 documentation release this file is part of.
 
+## Scenario layer (harness-port P5)
+
+- New opt-in layer `scenario` (`publish.sh --with-scenario` / `--layers ...,scenario`, persisted in
+  `unity-harness.json`; needs `harness`; `unity-skill --with-scenario`): skills `scenario-video-proof` and
+  `unity-blender-environment-pipeline`, tools under `tools/unity-harness/scenario/` (`kimodo/` incl. `loop_trim.py
+  --selftest`, `voice/gen_voice.py` with the `scenario.voices` map, `proof/mux_audio.py`). Tools only; no C# runtime.
+- Prefab atlas (`tools/unity-harness/atlas/`, harness layer): groups from `unity-harness.json` `atlas.packs`,
+  overrides in `<unityProject>/docs/prefab-atlas/overrides.json`.
+- `publish-smoke` publishes with `--with-scenario`, then republishes plain and requires an unchanged inventory.
+
+## Agent harness (harness-port P3)
+
+- `unity-skill [--agent omp|claude|codex|opencode] <name>` (replaces the `PROOF_AGENT` env var) now also writes
+  `unity-harness.json` from `harness/templates/unity-harness.json`, writes `.omp/config.yml` (`ignoredSkills: ponytail*`,
+  `includeSkills: unity-*, asset-gen`) for omp, installs the Unity CLI skill with `unity skill install codex --local`
+  (`.agents/skills/unity-cli`; `claude-code` → `.claude/skills/unity-cli` for `--agent claude`), runs
+  `wiki.py gen`, and makes the first commit: `git init -b main`, Unity ignores, `git lfs track *.fbx *.wav *.png *.psd`,
+  and it fails if `Library/` is tracked. Install it on PATH with `ln -s <unity-skills>/unity-skill ~/.local/bin/unity-skill`.
+- The harness layer appends a "Project facts" section (`harness/templates/AGENTS.md`: POV camera, proof procedure,
+  lane folders) to the seeded `AGENTS.md`/`CLAUDE.md`.
+- `publish.sh` removes directories a stale-path delete leaves empty, so dropping a layer leaves no empty dirs.
+- Development proof on Pipeline 0.7 (`proof_loop.py verify` passes again): `SceneBuilder.BuildPlayer` sets
+  `EditorUserBuildSettings.development` for the build (Pipeline 0.7 reads that flag, not the `BuildOptions`, and
+  otherwise strips its runtime server), reads `unity build`'s forwarded `-buildOutput`/`-buildTarget`, and
+  `proof_loop.py` accepts the 0.7 command envelope (no nested `data.success`). `engines/unity.md` step 4 uses
+  `unity run --log-file ... -- -executeMethod` (CLI 1.0 beta.12 rejects `--executeMethod`).
+
+## Agent harness (harness-port P2)
+
+- Docs pipeline published to `tools/unity-harness/docs/` (`wiki.py` gen/bootstrap/fill/sync/drift, `learn.py`,
+  `install-hook.sh`, `test_pipeline.py`), ported from VR_Dyslexia and made project-generic: paths and model come from
+  `unity-harness.json` (`unityProject`, `docs.genDocs|model|codeRoot|rootPaths`), single-repo and nested-repo layouts.
+  Project gen kinds go in an optional `tools/wiki_ext.py` (subclass `wiki.Gen`, reassign `wiki.page_specs` / prompts);
+  `docs/plans/harness-port-vr-wiki_ext.py` is the VR_Dyslexia draft for P4 (reproduces its gen output byte-for-byte).
+  `learn.py` derives the omp session dir from the repo path and drops the VR seed rules.
+- The harness layer seeds `PROJECT_MAP.md`, `docs/learnings.yaml`, and `docs/wiki/{index,AGENTS}.md` into the Unity
+  project when absent (user-owned, never managed) and adds `Proof/` and `__pycache__/` to `.gitignore`.
+- Docs: `setup.md` gains the per-host harness-layer table; `README.md` lists `harness/`; the video-proof skill says to
+  run `unity command editor_stop` after a killed `proof.sh`.
+
+## Agent harness (harness-port P1)
+
+- New Editor-only asmdef `UnitySkills.Harness.Editor` (`engines/Editor/Harness/`, references `Unity.Pipeline`
+  plus the URP assemblies, which Unity skips when URP is absent; `UNITY_SKILLS_URP` via `versionDefines`). `ProofRecorder` records Play Mode from
+  several cameras on a stepped clock to `<out>/<cam>/%04d.png`, `done.txt`, `motion.csv`, and
+  `motion_meshes.json`; `[CliCommand("proof_record")]` exposes it. The harness layer stages it under
+  `.unity-skills/source/Editor/Harness/`; the proof-loop layer no longer ships it.
+- `tools/unity-harness/proof.sh <slug> <seconds> [cams]`: Play → record → stop → hstack MP4 + palette GIF →
+  motion check, fail-fast with wall-clock caps (600 s for `done.txt`, 60 s without a new frame). The recorder turns on
+  `Application.runInBackground` while it records (restored after), since an unfocused Editor otherwise pauses Play Mode.
+- Unity Pipeline `0.7.0-exp.1` is now the default (`unity-skill`); the Unity CLI 1.0.0-beta.12 refuses
+  command arguments against Pipeline < 0.6. 0.7 removed `RuntimePipelineManager`, so `SceneBuilder` now turns on
+  `RuntimePipelineConfig.enableInBuilds` and `ProofPipelineBootstrap` calls `RuntimePipelineBootstrap.Bootstrap()`.
+- Fixed the proof-loop runtime's 6000.4 warnings (`FindFirstObjectByType` → `FindAnyObjectByType`, unused `_startReason`).
+
 ## Agent harness (harness-port P0)
 
 - New `harness/` payload: the 7-agent omp roster (`agents/`, model pins Opus 5.5 for

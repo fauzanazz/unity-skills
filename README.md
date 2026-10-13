@@ -20,12 +20,16 @@ root, and it contains no `ProjectSettings/` or `Assets/` tree of its own.
 | `engines/unity.md` | Canonical engine guide: project shape, BIND-ENV, the Development loopback bridge, Generate/Validate, the full feedback loop |
 | `engines/Runtime/` | Development-only loopback bridge (`UnityBridge.cs`) and proof game (`ProofGame.cs`), with `UnityBridge.asmdef` |
 | `engines/Editor/` | Batch-mode scene/prefab generator and player builders (`SceneBuilder.cs`), with `UnitySkills.Editor.asmdef` |
-| `publish.sh` | Non-destructive four-host publisher (`--agent claude\|codex\|opencode\|omp`) |
+| `unity-skill` | New-project bootstrap (`unity-skill [--agent omp] <name>`, like godot-template's `new-game.sh`): URP blank project, `unity-harness.json`, publish, packages, source install, `.agents/skills/unity-cli`, first git commit with LFS. Steps in [`setup.md`](setup.md#3-connected-bootstrap-order-package-first) |
+| `publish.sh` | Non-destructive four-host publisher (`--agent claude\|codex\|opencode\|omp`, `--layers proof-loop,harness`; host/layer destinations in [`setup.md`](setup.md#layers)) |
 | `prompts/runtime.md` | Rendered per-host agent manifest (published as `CLAUDE.md` / `AGENTS.md`) |
 | `asset-gen/` | Paid image/GLB/video asset-generation skill (published per host under `.claude/skills/`, `.agents/skills/`, `.opencode/skills/`, `.omp/skills/`) |
+| `harness/` | Agent-harness layer: omp roster (`agents/`, `.omp/agents/` on omp only), rules (`.omp/rules/` on omp, a section of the seeded manifest elsewhere), skills (per-host skills dir), tools (`tools/unity-harness/` on every host: `proof.sh`, `unity-watchdog.sh`, docs pipeline), user-owned seeds (`templates/project/`: `PROJECT_MAP.md`, `docs/learnings.yaml`, wiki index; `templates/AGENTS.md`: the manifest's "Project facts" section), and the `unity-skill` config template (`templates/unity-harness.json`) |
+| `engines/Editor/Harness/` | ProofRecorder + Pipeline proof commands (harness layer, staged under `.unity-skills/source/Editor/Harness/`) |
+| `scenario/` | Opt-in scenario layer (`--with-scenario`): `skills/` (`scenario-video-proof`, `unity-blender-environment-pipeline`) and `tools/` published to `tools/unity-harness/scenario/` (`kimodo/`, `voice/gen_voice.py`, `proof/mux_audio.py`) |
 | `scripts/proof_loop.py` | Finite-time runner: `init`, `command`, `publish-smoke`, `packages`, `install-source`, `probe`, `verify`, `release-session`, `cleanup` (Python stdlib only) |
 | `scripts/render_dir.py`, `scripts/generate_codex_metadata.py` | Publisher render helpers |
-| `tests/test_proof_loop.py` | Focused stdlib tests for the runner |
+| `tests/test_proof_loop.py`, `tests/test_scenario.py` | Focused stdlib tests for the runner and the scenario layer |
 
 ## Feature summary
 

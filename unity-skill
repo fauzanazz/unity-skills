@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Create a Unity project and install the unity-skills payload (mirrors godot-template/new-game.sh).
+# Install on PATH: ln -s <unity-skills>/unity-skill ~/.local/bin/unity-skill
+set -euo pipefail
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [[ -L "$SCRIPT_PATH" ]]; do
+    SCRIPT_DIR="$(cd -P "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+    LINK_TARGET="$(readlink "$SCRIPT_PATH")"
+    if [[ "$LINK_TARGET" = /* ]]; then
+        SCRIPT_PATH="$LINK_TARGET"
+    else
+        SCRIPT_PATH="$SCRIPT_DIR/$LINK_TARGET"
+    fi
+done
+REPO_ROOT="$(cd -P "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+
+usage() {
+    cat <<'EOF'
+Usage: unity-skill [--agent omp|claude|codex|opencode] [--with-scenario] <project-name>
+
+Creates a Unity project (built-in URP blank template) in the current directory,
+writes unity-harness.json, publishes the proof-loop + harness layers (seeds
+AGENTS.md, PROJECT_MAP.md, docs/learnings.yaml), locks packages, installs and
+imports Assets/UnitySkills, installs the unity-cli skill, fills the
+PROJECT_MAP counts, makes the first git commit (LFS for *.fbx *.wav *.png
+*.psd), and opens the project. --agent defaults to omp. --with-scenario adds
+the opt-in scenario layer (Kimodo, voice and proof-audio tools + skills).
+
+Environment overrides:
+  UNITY_PROJECT_PARENT       Parent directory (default: .)
+  UNITY_CLI                  Standalone Unity CLI executable
+  UNITY_EDITOR_VERSION       Installed editor version
+  UNITY_EDITOR_ARCH          arm64 or x86_64
+  UNITY_PROJECT_TEMPLATE     Unity template package
+  GLTFAST_PACKAGE            glTFast version (default: 6.19.0)
+  NEWTONSOFT_PACKAGE         Newtonsoft.Json version (default: 3.2.2)
+  PIPELINE_PACKAGE           Unity Pipeline version (default: 0.7.0-exp.1)
+  UNITY_SKILL_OPEN           Set to 0 to skip opening the Editor
+EOF
+}
+
+die() {
+    echo "unity-skill: $*" >&2
+    exit 1
+}
+
+NAME=""
+AGENT="omp"
+PUBLISH_EXTRA=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --agent) AGENT="${2:-}"; shift 2 || { usage >&2; exit 2; } ;;
+        --with-scenario) PUBLISH_EXTRA=(--with-scenario); shift ;;
+        -*) usage >&2; exit 2 ;;
+        *) [[ -z "$NAME" ]] || { usage >&2; exit 2; }; NAME="$1"; shift ;;
+    esac
+done
+[[ -n "$NAME" ]] || { usage >&2; exit 2; }
+case "$NAME" in
+    .|..|*/*|*\\*) die "project name must be a single folder name" ;;
+esac
+case "$AGENT" in
+    claude) SKILL_CLIENT="claude-code" ;;
+    codex|opencode|omp) SKILL_CLIENT="codex" ;;  # .agents/skills/unity-cli
+    *) die "--agent must be claude, codex, opencode, or omp" ;;
+esac
+for tool in git git-lfs uv python3; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is not on PATH"
+done
+
+if [[ -n "${UNITY_CLI:-}" ]]; then
+    :
+elif command -v unity >/dev/null 2>&1; then
+    UNITY_CLI="$(command -v unity)"
+else
+    UNITY_CLI="$HOME/.unity/bin/unity"
+fi
+[[ -x "$UNITY_CLI" ]] || die "Unity CLI is not executable: $UNITY_CLI"
+
+PARENT_INPUT="${UNITY_PROJECT_PARENT:-.}"
+mkdir -p "$PARENT_INPUT"
+PARENT="$(cd "$PARENT_INPUT" && pwd -P)"
+PROJECT="$PARENT/$NAME"
+[[ ! -e "$PROJECT" ]] || die "project already exists: $PROJECT"
+
+if [[ -z "${UNITY_EDITOR_VERSION:-}" ]]; then
+    EDITORS_JSON="$($UNITY_CLI --no-banner --non-interactive --json editors -i)" || \
+        die "could not query installed Unity editors"
+    UNITY_EDITOR_VERSION="$(printf '%s' "$EDITORS_JSON" | python3 -c '
+import json
+import sys
+
+editors = json.load(sys.stdin).get("data", [])
+selected = next((item for item in editors if item.get("default")), None)
+if selected is None and editors:
+    selected = editors[0]
+print(selected.get("version", "") if selected else "")
+')"
+fi
+[[ -n "$UNITY_EDITOR_VERSION" ]] || die "no installed Unity editor found"
+
+if [[ -z "${UNITY_EDITOR_ARCH:-}" ]]; then
+    case "$(uname -m)" in
+        arm64|aarch64) UNITY_EDITOR_ARCH="arm64" ;;
+        x86_64|amd64) UNITY_EDITOR_ARCH="x86_64" ;;
+        *) die "unsupported machine architecture: $(uname -m)" ;;
+    esac
+fi
+case "$UNITY_EDITOR_ARCH" in
+    arm64|x86_64) ;;
+    *) die "UNITY_EDITOR_ARCH must be arm64 or x86_64" ;;
+esac
+
+TEMPLATE="${UNITY_PROJECT_TEMPLATE:-com.unity.template.urp-blank}"
+GLTFAST="${GLTFAST_PACKAGE:-6.19.0}"
+NEWTONSOFT="${NEWTONSOFT_PACKAGE:-3.2.2}"
+PIPELINE="${PIPELINE_PACKAGE:-0.7.0-exp.1}"
+
+LOG_ROOT="${UNITY_SKILL_LOG_ROOT:-$PARENT/.unity-skill-runs/$NAME}"
+mkdir -p "$LOG_ROOT"
+
+run_in() {  # run_in <cwd> <timeout> <log> <cmd...>: finite-time step, non-zero exit stops the script
+    local cwd="$1" timeout="$2" log_name="$3"
+    shift 3
+    python3 "$REPO_ROOT/scripts/proof_loop.py" command \
+        --timeout "$timeout" \
+        --log "$LOG_ROOT/$log_name" \
+        --cwd "$cwd" \
+        -- "$@"
+}
+run_step() { run_in "$REPO_ROOT" "$@"; }
+
+printf 'Creating %s with Unity %s (%s)\n' "$PROJECT" "$UNITY_EDITOR_VERSION" "$UNITY_EDITOR_ARCH"
+
+run_step 300 create.log \
+    "$UNITY_CLI" --no-banner --non-interactive projects new "$NAME" \
+    --path "$PARENT" \
+    --template "$TEMPLATE" \
+    --editor-version "$UNITY_EDITOR_VERSION" \
+    --architecture "$UNITY_EDITOR_ARCH"
+
+# User-owned config (layers, docs); publish.sh reads it and seeds AGENTS.md + the docs.
+cp "$REPO_ROOT/harness/templates/unity-harness.json" "$PROJECT/unity-harness.json"
+
+run_step 120 publish.log \
+    "$REPO_ROOT/publish.sh" --agent "$AGENT" ${PUBLISH_EXTRA[@]+"${PUBLISH_EXTRA[@]}"} --out "$PROJECT"
+
+if [[ "$AGENT" == "omp" ]]; then
+    # omp loads only allow-listed skills; the roster autoloads unity-cli and unity-video-proof.
+    mkdir -p "$PROJECT/.omp"
+    cat > "$PROJECT/.omp/config.yml" <<'EOF'
+skills:
+  ignoredSkills:
+    - ponytail*
+  includeSkills:
+    - unity-*
+    - asset-gen
+EOF
+fi
+
+python3 "$REPO_ROOT/scripts/proof_loop.py" packages \
+    --timeout 300 \
+    --unity-cli "$UNITY_CLI" \
+    --project "$PROJECT" \
+    --package "com.unity.cloud.gltfast@$GLTFAST" \
+    --package "com.unity.nuget.newtonsoft-json@$NEWTONSOFT" \
+    --package "com.unity.pipeline@$PIPELINE" \
+    --receipt "$PROJECT/.unity-skills/package-lock.json"
+
+python3 "$REPO_ROOT/scripts/proof_loop.py" install-source \
+    --timeout 300 \
+    --staged "$PROJECT/.unity-skills/source" \
+    --project "$PROJECT" \
+    --require-lock "$PROJECT/Packages/packages-lock.json" \
+    --receipt "$PROJECT/.unity-skills/source-install.json"
+
+run_step 300 import-compile.log \
+    "$UNITY_CLI" --no-banner --non-interactive run "$PROJECT"
+
+[[ -s "$PROJECT/Packages/packages-lock.json" ]] || die "package lock was not produced"
+[[ -f "$PROJECT/Assets/UnitySkills/Runtime/UnityBridge.cs" ]] || die "runtime source was not installed"
+[[ -f "$PROJECT/Assets/UnitySkills/Editor/SceneBuilder.cs" ]] || die "editor source was not installed"
+
+run_in "$PROJECT" 120 skill-install.log \
+    "$UNITY_CLI" --no-banner --non-interactive skill install "$SKILL_CLIENT" --local --yes
+
+# --- git: Unity ignores on top of publish.sh's, LFS for binaries, wiki counts, one commit. ---
+git -C "$PROJECT" init -q -b main
+for line in UserSettings/ MemoryCaptures/ Recordings/ .utmp/ .vs/ .idea/ \
+        '*.csproj' '*.sln' '*.slnx' '*.user' '*.userprefs' '*.pidb' .DS_Store; do
+    grep -qxF "$line" "$PROJECT/.gitignore" || printf '%s\n' "$line" >> "$PROJECT/.gitignore"
+done
+git -C "$PROJECT" lfs install --local >/dev/null
+git -C "$PROJECT" lfs track '*.fbx' '*.wav' '*.png' '*.psd' >/dev/null
+run_in "$PROJECT" 300 wiki-gen.log \
+    uv run --script tools/unity-harness/docs/wiki.py gen
+git -C "$PROJECT" add -A
+git -C "$PROJECT" commit -q -m "Initial Unity project: $NAME"
+[[ "$(git -C "$PROJECT" ls-files | grep -c '^Library/' || true)" == "0" ]] || die "Library/ is tracked"
+
+if [[ "${UNITY_SKILL_OPEN:-1}" != "0" ]]; then
+    "$UNITY_CLI" open "$PROJECT"
+fi
+
+printf 'Ready: %s\n' "$PROJECT"
+printf 'next: cd %s && omp; ask for a change; Proof records it\n' "$PROJECT"

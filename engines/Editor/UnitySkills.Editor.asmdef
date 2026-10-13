@@ -3,7 +3,8 @@
     "rootNamespace": "UnitySkills.Editor",
     "references": [
         "UnitySkills.Runtime",
-        "UnitySkills.Pipeline"
+        "UnitySkills.Pipeline",
+        "Unity.Pipeline"
     ],
     "includePlatforms": [
         "Editor"

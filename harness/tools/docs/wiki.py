@@ -641,6 +641,20 @@ def sync_text(proj_sha: str, root_sha: str | None) -> str:
     return f"{PROJECT} {proj_sha}\n" + (f"root {root_sha}\n" if root_sha else "")
 
 
+# A page line in .sync ("<page> <sha>[:<root sha>]") is a page already synced past the main line, written by a run
+# that had rejected pages: it restarts from its own shas, so a retry does not pay again for the pages that worked.
+def page_marks(state: dict[str, str]) -> dict[str, tuple[str, str | None]]:
+    return {p: (v.partition(":")[0], v.partition(":")[2] or None) for p, v in state.items() if p.startswith(WIKI_DIR + "/")}
+
+
+def mark_lines(state: dict[str, str], affected, rejected, until: str, root_until: str | None) -> str:
+    """Rejected pages keep the mark they had (none: they retry from the main line); every other touched page is done."""
+    marks = page_marks(state)
+    now = f"{until}{':' + root_until if root_until else ''}"
+    lines = {p: state[p] for p in marks} | {p: now for p in (set(marks) | set(affected)) - set(rejected)}
+    return "".join(f"{p} {v}\n" for p, v in sorted(lines.items()))
+
+
 def branch_base(repo: Path) -> str:
     """Unmerged wiki-sync work stacks on itself; a merged or absent branch restarts from HEAD."""
     head = rev_parse(repo, "HEAD")
@@ -680,16 +694,19 @@ def cmd_sync(args) -> None:
     if not since:
         raise SystemExit(f"no {SYNC_FILE} on {base[:9]}; run bootstrap first or pass --since")
     root_since = None if args.since or not NESTED else state.get("root")
-    changed = changed_files(PROJ, since, until)
-    if root_since:
-        changed += ["../" + f for f in changed_files(ROOT, root_since, root_until) if f != PROJ_REL]
+    def changed_between(a: str, ra: str | None) -> list[str]:
+        c = changed_files(PROJ, a, until)
+        return c + (["../" + f for f in changed_files(ROOT, ra, root_until) if f != PROJ_REL] if ra else [])
+
+    changed = changed_between(since, root_since)
+    marks = {} if args.since else page_marks(state)
     print(f"range {PROJECT} {since[:9]}..{until[:9]}" + (f", root {root_since[:9]}..{root_until[:9]}" if root_since else "") + f": {len(changed)} changed file(s)")
 
     ctx = Ctx(until, root_until)
     # wiki not committed yet (fresh bootstrap): read pages from the working tree
     committed = load_pages(Tree(PROJ, base))
     pages = committed or load_pages(Tree(PROJ))
-    affected = {p: [f for f in changed if matches(f, page_sources(t))] for p, t in pages.items()}
+    affected = {p: [f for f in (changed_between(*marks[p]) if p in marks else changed) if matches(f, page_sources(t))] for p, t in pages.items()}
     affected = {p: fs for p, fs in affected.items() if fs}
     prev = Ctx(base, root_base)
     pages |= load_docs(ctx, prev.proj, prev.root)  # gen blocks only; never model-patched
@@ -704,14 +721,15 @@ def cmd_sync(args) -> None:
         if not text_files:
             print("  asset-only change: generated sections refreshed, no model call")
             continue
+        p_since, p_root_since = marks.get(p, (since, root_since))
         diffs = []
         for f in text_files:
-            repo, rel, a, b = (ROOT, f[3:], root_since, root_until) if f.startswith("../") else (PROJ, f, since, until)
+            repo, rel, a, b = (ROOT, f[3:], p_root_since, root_until) if f.startswith("../") else (PROJ, f, p_since, until)
             d = git(repo, "diff", "-U5", f"{a}..{b}", "--", rel)
             diffs.append(d if len(d) < 15000 else d[:15000] + f"\n[... diff of {f} truncated]\n")
         assets = [f for f in files if f not in text_files]
         prompt = (f"# Page `{p}` (current)\n\n```markdown\n{new[p]}\n```\n\n# Learnings (apply when relevant)\n{learnings_for(files, entries)}\n\n"
-                  f"# Diff of mapped sources ({since[:9]}..{until[:9]})\n```diff\n{''.join(diffs)}```\n" +
+                  f"# Diff of mapped sources ({p_since[:9]}..{until[:9]})\n```diff\n{''.join(diffs)}```\n" +
                   (f"\nAlso changed (assets, summarised by generated sections): {', '.join(assets)}\n" if assets else ""))
         print(f"  {estimate(PATCH_SYSTEM + prompt)}")
         if args.dry_run or args.offline:
@@ -738,8 +756,10 @@ def cmd_sync(args) -> None:
         return
     files = {p: t for p, t in new.items() if t != pages[p] or (not committed and p.startswith(WIKI_DIR + "/"))}
     root_files = {p[3:]: files.pop(p) for p in list(files) if p.startswith("../")}
-    if not args.offline and not rejected:  # offline / rejected pages: keep .sync so the next real run retries
+    if not args.offline and not rejected:
         files[SYNC_FILE] = sync_text(until, root_until)
+    elif rejected and not args.offline and not args.since:
+        files[SYNC_FILE] = sync_text(since, root_since) + mark_lines(state, affected, rejected, until, root_until)
     if not files and not root_files:
         print("nothing to write")
         return

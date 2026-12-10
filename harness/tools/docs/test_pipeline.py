@@ -101,6 +101,18 @@ def test_sync_ranges() -> None:
     assert ": 0 changed file(s)" in out and "no page sources touched" in out and "model calls: 0" in out, out
 
 
+def test_sync_page_marks() -> None:
+    """A run with a rejected page marks the pages that worked; the retry keeps those marks and the main line."""
+    w = wiki.WIKI_DIR
+    text = wiki.sync_text("s1", "r1") + wiki.mark_lines(wiki.read_sync(wiki.sync_text("s1", "r1")), [f"{w}/a.md", f"{w}/b.md"], [f"{w}/b.md"], "s2", "r2")
+    state = wiki.read_sync(text)
+    assert state[wiki.PROJECT] == "s1" and state["root"] == "r1", text
+    assert wiki.page_marks(state) == {f"{w}/a.md": ("s2", "r2")}, text
+    # second run at s3: a fails this time and keeps s2, b works, c is new and fails (no mark)
+    again = wiki.read_sync(wiki.sync_text("s1", "r1") + wiki.mark_lines(state, [f"{w}/a.md", f"{w}/b.md", f"{w}/c.md"], [f"{w}/a.md", f"{w}/c.md"], "s3", None))
+    assert wiki.page_marks(again) == {f"{w}/a.md": ("s2", "r2"), f"{w}/b.md": ("s3", None)}, again
+
+
 def test_learnings() -> None:
     data = {"learnings": []}
     chunk = [{"text": "never do X", "prov": {"kind": "session", "ref": "s#1"}}, {"text": "hi", "prov": {"kind": "session", "ref": "s#2"}}]
@@ -144,6 +156,16 @@ def test_hook_chains_lfs() -> None:
         assert Path(d, "stdin").read_text() == line, "LFS must still receive the ref list on stdin"
         r = subprocess.run([str(lfs_hook), "origin", "u"], cwd=repo, input=line, text=True, env={**env, "LFS_RC": "1"})
         assert r.returncode == 1, "an LFS failure must still fail the push"
+        # The sync starts for a source branch, not for a push of only wiki-sync (its log is the redirect target).
+        log, on = repo / ".git" / "docs-pipeline.log", {**env, "DOCS_SYNC": "1", "DOCS_SYNC_ARGS": "--help"}
+        wline = "refs/heads/wiki-sync abc refs/heads/wiki-sync def\n"
+        assert subprocess.run([str(lfs_hook), "origin", "u"], cwd=repo, input=wline, text=True, env=on).returncode == 0
+        assert Path(d, "stdin").read_text() == wline
+        time.sleep(1)
+        assert not log.exists(), "a wiki-sync push must not start a sync"
+        subprocess.run([str(lfs_hook), "origin", "u"], cwd=repo, input=wline + line, text=True, env=on, check=True)
+        time.sleep(1)
+        assert log.exists(), "a push that carries a source branch starts the sync"
         subprocess.run([str(installer), "--uninstall", str(repo)], check=True, capture_output=True, env=iso)
         assert "git-lfs pre-push" in lfs_hook.read_text(), "uninstall restores the original hook"
 

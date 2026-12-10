@@ -30,12 +30,15 @@ cat > "$hook" <<EOF
 $marker (installed by $here/install-hook.sh; original hook kept as pre-push.chained)
 # 1. The chained hook (git-lfs pre-push) runs first with the same args and stdin; its exit code decides the push.
 hooks=\$(dirname "\$0")
+refs=\$(cat)
 if [ -x "\$hooks/pre-push.chained" ]; then
-  "\$hooks/pre-push.chained" "\$@" || exit \$?
+  printf '%s' "\${refs:+\$refs
+}" | "\$hooks/pre-push.chained" "\$@" || exit \$?
 fi
 # 2. Wiki sync, detached: never blocks, slows, or fails the push. Log: <git-dir>/docs-pipeline.log (untracked).
-#    DOCS_SYNC_ARGS passes flags through (e.g. --dry-run); DOCS_SYNC=0 skips.
-if [ "\${DOCS_SYNC:-1}" != 0 ]; then
+#    DOCS_SYNC_ARGS passes flags through (e.g. --dry-run); DOCS_SYNC=0 skips. A push of only the sync's own
+#    branch (wiki-sync) skips too: it has no new source, and syncing on it re-ran the model on every push.
+if [ "\${DOCS_SYNC:-1}" != 0 ] && printf '%s' "\$refs" | grep -qv '^refs/heads/wiki-sync '; then
   log="\$(git rev-parse --absolute-git-dir 2>/dev/null)/docs-pipeline.log"
   ( PATH="\$HOME/.local/bin:/opt/homebrew/bin:\$PATH" nohup uv run --quiet --script "$here/wiki.py" sync \${DOCS_SYNC_ARGS:-} \\
       >>"\$log" 2>&1 </dev/null & ) >/dev/null 2>&1 || true

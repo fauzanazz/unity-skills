@@ -42,3 +42,5 @@ project through `AGENTS.md`, never by editing the agent files.
 - New or republished agent files load on the next session (`/new`); until then dispatch fails with "Unknown agent".
   Revived agents keep their old prompt; kill and respawn them.
 - Every worker report: outcome (done/partial/blocked), files changed (with `.meta`), Editor state left behind, open issues.
+- **Repeated or costly mistake → TTSR rule.** Follow "Learn from mistakes" in `~/.omp/agent/rules/coordinator.md`
+  (write the `/omfg`-style rule file yourself in `<repo>/.omp/rules/`, prove the regex in eval first).

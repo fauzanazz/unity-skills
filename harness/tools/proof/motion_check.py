@@ -18,6 +18,7 @@ Prints `t(s) | actor/prop | bone | kind | value`, one row per event:
   overlap    two resting props interpenetrate: same-sized props by box SAT depth, a small prop
              against a container-sized one (>= 3x volume, e.g. a bag) by its real mesh surface
   poke       a resting prop sitting inside a container's mesh reaches out through its surface
+  hips_jump  a seated actor's hips (height above Root) rise too fast and sit back down: a stand-up pop
 Exit code 1 when anything is found. Standard library only.
 """
 from __future__ import annotations
@@ -52,6 +53,9 @@ DEFAULTS = dict(
     overlap_depth=0.004,   # m of SAT penetration between resting props before it is reported
     poke_depth=0.005,      # m a contained prop may stick out of its container's sides/bottom
     merge_gap=0.25,        # s; detections of one kind on one target closer than this merge
+    hips_rise=0.10,        # m the hips rise above Root ...
+    hips_rise_window=0.3,  # s ... within this long (a real stand-up from a chair is slower)
+    hips_back=2.0,         # s; and come back down within this (stood up and sat back = a pop, not a stand)
 )
 
 
@@ -289,6 +293,24 @@ def analyze(tracks, a, t_from=-math.inf, t_to=math.inf, meshes=None):
             n = len({p for t, _, p in ev if s <= t <= e})
             rows.append((s, e, actor, part + (f" +{n - 1} bones" if n > 1 else ""), kind, f"{v:.2f} m/s" if kind == "pop" else f"{v:.0f} deg/s"))
 
+    # hips jump: hips height above Root rises > hips_rise within hips_rise_window, then is back
+    # within 0.05 m of where it rose from inside hips_back (a seated actor popped up and down).
+    for (actor, part), tr in tracks.items():
+        root = tracks.get((actor, "Root"))
+        if actor == "prop" or part != "Hips" or not root or len(root) != len(tr):
+            continue
+        h = [(x[0], x[1][1] - r[1][1]) for x, r in zip(tr, root)]
+        ev, j = [], 0
+        for i, (t0, y0) in enumerate(h):
+            j = max(j, i)
+            while j + 1 < len(h) and h[j + 1][0] - t0 < a.hips_rise_window:
+                j += 1
+            k = max(range(i, j + 1), key=lambda m: h[m][1])
+            if h[k][1] - y0 > a.hips_rise and any(y - y0 < 0.05 for t, y in h[k:] if t - t0 <= a.hips_back):
+                ev.append((t0, h[k][1] - y0, f"{h[k][0] - t0:.2f}"))
+        for s, e, v, dt in merge(ev, a.merge_gap):
+            rows.append((s, e, actor, "Hips", "hips_jump", f"+{v:.2f} m in {dt} s"))
+
     # foot slide: the stance foot (near its local lowest height and the slower of the two) should
     # stay put; while it moves too, the body glides. One row per actor and burst.
     slides = defaultdict(list)
@@ -410,6 +432,15 @@ def selftest():
         tracks[("prop", "BookC")].append((t, (bx, 0.25, 0), ident, ((0, 0, 0), (0.15, 0.009, 0.08))))
         # a prop teleports 0.5 m in one frame at frame 60
         tracks[("prop", "Sheet")].append((t, (5 + (0.5 if f >= 60 else 0), 1, 0), ident, ((0, 0, 0), (0.1, 0.001, 0.1))))
+        # seated hips pop up 0.3 m over 4 frames at frame 150 and sit back at 170; a real stand-up
+        # (ActorC) rises 0.3 m over 1.5 s and stays up; ActorD sits down fast (never a jump)
+        up = min(1.0, max(0.0, (f - 150) / 4)) - min(1.0, max(0.0, (f - 170) / 4))
+        tracks[("ActorB", "Root")].append((t, (0, 0, 0), ident, None))
+        tracks[("ActorB", "Hips")].append((t, (0, 0.53 + 0.3 * up, 0), ident, None))
+        tracks[("ActorC", "Root")].append((t, (2, 0, 0), ident, None))
+        tracks[("ActorC", "Hips")].append((t, (2, 0.53 + 0.3 * min(1.0, max(0.0, (t - 3) / 1.5)), 0), ident, None))
+        tracks[("ActorD", "Root")].append((t, (4, 0, 0), ident, None))
+        tracks[("ActorD", "Hips")].append((t, (4, 0.83 - 0.3 * min(1.0, max(0.0, (f - 100) / 4)), 0), ident, None))
     rows, got_fps = analyze(tracks, a)
     kinds = {(r[4], r[3].split(" +")[0]) for r in rows}
     assert abs(got_fps - fps) < 0.01, got_fps
@@ -423,7 +454,9 @@ def selftest():
     assert abs(snap[0] - 120 / fps) < 0.05, snap
     ov = next(r for r in rows if r[4] == "overlap")
     assert abs(ov[0] - 180 / fps) < 0.05, ov
-    assert len(rows) == 5, fmt(rows)
+    hips = [r for r in rows if r[4] == "hips_jump"]
+    assert len(hips) == 1 and hips[0][2] == "ActorB" and 150 / fps - 0.3 <= hips[0][0] <= 154 / fps, hips
+    assert len(rows) == 6, fmt(rows)
     print("selftest ok")
 
 

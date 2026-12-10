@@ -34,7 +34,7 @@ namespace UnitySkills.Harness.Editor
         private static Func<float> _clock;
         private static Camera[] _cameras;
         private static string[] _names;
-        private static RenderTexture _rt;
+        private static RenderTexture _rt, _resolve;
         private static Texture2D _tex;
         private static string _outDir;
         private static float _start, _step, _tolerance;
@@ -45,6 +45,8 @@ namespace UnitySkills.Harness.Editor
         private static StreamWriter _motion;
         private static readonly List<(string actor, string part, Transform t)> _tracked = new();
         private static readonly List<Transform> _props = new();
+        private static readonly HashSet<Transform> _propSet = new();
+        private static readonly List<Renderer> _rendererScratch = new();
         private static readonly HumanBodyBones[] LoggedBones =
         {
             HumanBodyBones.Hips, HumanBodyBones.Spine, HumanBodyBones.Chest, HumanBodyBones.Neck, HumanBodyBones.Head,
@@ -119,7 +121,10 @@ namespace UnitySkills.Harness.Editor
             _outDir = outDir;
             File.Delete(Path.Combine(outDir, "done.txt"));
             // Match the game's MSAA: without it sub-pixel lines turn into flickering dashes.
-            _rt = new RenderTexture(width, height, 24) { antiAliasing = GameMsaa };
+            // HDR like a URP HDR asset: an 8-bit target makes URP render low range and clip near 213/255.
+            _rt = new RenderTexture(width, height, 24, RenderTextureFormat.DefaultHDR) { antiAliasing = GameMsaa };
+            // 8-bit sRGB: the Blit into it does the linear-to-sRGB encode ReadPixels needs.
+            _resolve = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
             _tex = new Texture2D(width, height, TextureFormat.RGB24, false);
             _step = 1f / fps;
             _start = start;
@@ -197,7 +202,8 @@ namespace UnitySkills.Harness.Editor
                 cam.targetTexture = _rt;
                 cam.Render();
                 cam.targetTexture = previous;
-                RenderTexture.active = _rt;
+                Graphics.Blit(_rt, _resolve);
+                RenderTexture.active = _resolve;
                 _tex.ReadPixels(new Rect(0, 0, _rt.width, _rt.height), 0, 0);
                 RenderTexture.active = null;
                 var png = _tex.EncodeToPNG();
@@ -231,8 +237,10 @@ namespace UnitySkills.Harness.Editor
             _lockedPose = null;
             _savedFrameRate = null;
             if (_rt != null) Object.DestroyImmediate(_rt);
+            if (_resolve != null) Object.DestroyImmediate(_resolve);
             if (_tex != null) Object.DestroyImmediate(_tex);
             _rt = null;
+            _resolve = null;
             _tex = null;
             _motion?.Dispose();
             _motion = null;
@@ -250,6 +258,7 @@ namespace UnitySkills.Harness.Editor
         {
             _tracked.Clear();
             _props.Clear();
+            _propSet.Clear();
             if (string.IsNullOrEmpty(actorPrefix))
             {
                 foreach (var a in FindAll<Animator>())
@@ -277,7 +286,13 @@ namespace UnitySkills.Harness.Editor
                     foreach (Transform sibling in p.parent)
                         if (sibling.GetComponentInChildren<Renderer>() != null) props.Add(sibling);
                 }
-                _props.AddRange(props);
+                // A group node (an empty parent of props) is not a prop of its own: its renderers are its
+                // logged children's, so its mesh held them and every child "poked" out of it. Each prop
+                // owns only the renderers no logged descendant owns; one with none left is not logged.
+                _propSet.UnionWith(props);
+                foreach (var p in props)
+                    if (OwnRenderers(p, true).Count == 0) _propSet.Remove(p);
+                _props.AddRange(_propSet);
                 _props.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
             }
 
@@ -297,6 +312,19 @@ namespace UnitySkills.Harness.Editor
             }
         }
 
+        /// <summary>The prop's renderers whose nearest logged prop at or above them is the prop itself.</summary>
+        private static List<Renderer> OwnRenderers(Transform prop, bool includeInactive)
+        {
+            prop.GetComponentsInChildren(includeInactive, _rendererScratch);
+            _rendererScratch.RemoveAll(r =>
+            {
+                var t = r.transform;
+                while (!_propSet.Contains(t)) t = t.parent;
+                return t != prop;
+            });
+            return _rendererScratch;
+        }
+
         /// <summary>
         /// Each prop's triangles at Begin, in the same frame as its bounds, as
         /// {"name":{"v":[x,y,z,...],"t":[i,...]}}: lets the analyzer test a small prop against the
@@ -312,7 +340,7 @@ namespace UnitySkills.Harness.Editor
                 var verts = new StringBuilder();
                 var tris = new StringBuilder();
                 var baseIndex = 0;
-                foreach (var r in prop.GetComponentsInChildren<Renderer>(true))
+                foreach (var r in OwnRenderers(prop, true))
                 {
                     var mesh = r is SkinnedMeshRenderer smr ? smr.sharedMesh : r.TryGetComponent<MeshFilter>(out var mf) ? mf.sharedMesh : null;
                     if (mesh == null) continue;
@@ -356,7 +384,7 @@ namespace UnitySkills.Harness.Editor
             var inv = Quaternion.Inverse(prop.rotation);
             var any = false;
             var box = new Bounds();
-            foreach (var r in prop.GetComponentsInChildren<Renderer>())
+            foreach (var r in OwnRenderers(prop, false))
             {
                 if (!r.enabled) continue;
                 Bounds local;

@@ -318,7 +318,7 @@ def fill_gen(text: str, gen: Gen) -> str:
 def model_rates() -> tuple[float, float] | None:
     """($/1M input, $/1M output) as omp's model registry reports them; None if unavailable."""
     try:
-        out = subprocess.run(["omp", "models", "--json", "opencode-go"], capture_output=True, text=True, timeout=60).stdout
+        out = subprocess.run(["omp", "models", "--json", MODEL.split("/")[0]], capture_output=True, text=True, timeout=60).stdout
         for m in json.loads(out)["models"]:
             if m.get("selector") == MODEL:
                 return m["cost"]["input"], m["cost"]["output"]
@@ -336,6 +336,14 @@ def estimate(prompt: str, out_tokens: int = 1500) -> str:
 
 def cost_log() -> Path:
     return Path(git(PROJ, "rev-parse", "--absolute-git-dir").strip()) / "docs-pipeline-cost.jsonl"
+
+
+def check_model(msg: dict) -> None:
+    """omp answers from a fallback model when docs.model has no credential (other price, other quota): stop the run."""
+    got = f"{msg.get('provider')}/{msg.get('model')}"
+    if got != MODEL:
+        raise SystemExit(f"FAILED: asked for model {MODEL}, {got} answered (omp fallback). Log omp in to that provider "
+                         f"or set docs.model in unity-harness.json to an exact <provider>/<id>. Nothing written.")
 
 
 def llm(system: str, prompt: str, tag: str, thinking: str = "low") -> str:
@@ -357,6 +365,7 @@ def llm(system: str, prompt: str, tag: str, thinking: str = "low") -> str:
         raise RuntimeError(f"omp returned no assistant message (rc={r.returncode}): {r.stderr[-400:]}")
     if msg.get("stopReason") not in ("stop", "end_turn", None):
         raise RuntimeError(f"omp stopped with {msg.get('stopReason')}: {msg.get('errorMessage', '')}")
+    check_model(msg)
     u = msg.get("usage", {})
     with cost_log().open("a") as f:
         f.write(json.dumps({"ts": dt.datetime.now().isoformat(timespec="seconds"), "tag": tag, "model": MODEL,

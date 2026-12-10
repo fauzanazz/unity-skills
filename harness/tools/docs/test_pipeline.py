@@ -113,6 +113,17 @@ def test_sync_page_marks() -> None:
     assert wiki.page_marks(again) == {f"{w}/a.md": ("s2", "r2"), f"{w}/b.md": ("s3", None)}, again
 
 
+def test_check_model() -> None:
+    provider, _, model = wiki.MODEL.partition("/")
+    wiki.check_model({"provider": provider, "model": model})
+    try:
+        wiki.check_model({"provider": "anthropic", "model": "some-fallback"})
+    except SystemExit as e:
+        assert wiki.MODEL in str(e) and "anthropic/some-fallback" in str(e), e
+    else:
+        raise AssertionError("a fallback model must stop the run")
+
+
 def test_learnings() -> None:
     data = {"learnings": []}
     chunk = [{"text": "never do X", "prov": {"kind": "session", "ref": "s#1"}}, {"text": "hi", "prov": {"kind": "session", "ref": "s#2"}}]

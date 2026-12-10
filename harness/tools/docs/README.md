@@ -24,7 +24,7 @@ repo is not supported. Requires a git repo with at least one commit for `sync`; 
 
 ## Setup
 
-You need `uv` and `omp` on `PATH`, with omp logged in to the provider of `docs.model`. Python deps are inline (`pyyaml`).
+You need `uv` and `omp` on `PATH`, with omp logged in to the provider of `docs.model` (an exact `<provider>/<id>`; the sync stops if omp answers from a fallback model). Python deps are inline (`pyyaml`).
 
 ```sh
 tools/unity-harness/docs/install-hook.sh            # chain the sync after the git-lfs pre-push hook (idempotent)

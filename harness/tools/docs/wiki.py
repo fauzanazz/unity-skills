@@ -414,16 +414,27 @@ def check_citations(text: str, ctx: Ctx) -> list[str]:
 
 
 def apply_patch(old: str, patch: str) -> str:
-    patch = re.sub(r"^```\w*\n|\n```\s*$", "", patch.strip()) + "\n"
-    patch = re.sub(r"^--- .*$", "--- a/page.md", patch, count=1, flags=re.M)
-    patch = re.sub(r"^\+\+\+ .*$", "+++ b/page.md", patch, count=1, flags=re.M)
-    with tempfile.TemporaryDirectory() as d:
-        Path(d, "page.md").write_text(old)
-        Path(d, "p.diff").write_text(patch)
-        r = subprocess.run(["git", "apply", "--recount", "--whitespace=nowarn", "p.diff"], cwd=d, capture_output=True, text=True)
-        if r.returncode:
-            raise ValueError("patch does not apply: " + r.stderr.strip()[:300])
-        return Path(d, "page.md").read_text()
+    """Apply a model-written unified diff by content. Models miscount header line numbers and drop context lines,
+    which `git apply` rejects although every changed line is right; the header only picks between repeated text."""
+    patch = re.sub(r"^```\w*\n|\n```\s*$", "", patch.strip())
+    hunks = re.split(r"(?m)^(?=@@ )", patch)[1:]
+    if not hunks:
+        raise ValueError("patch does not apply: no @@ hunk")
+    lines = old.split("\n")
+    for h in hunks:
+        hdr, *body = h.rstrip("\n").split("\n")
+        body = [l or " " for l in body if not l.startswith("\\")]  # a blank context line may lose its space
+        if any(l[0] not in " +-" for l in body):
+            raise ValueError(f"patch does not apply: corrupt line in hunk {hdr}")
+        pre, post = [l[1:] for l in body if l[0] in " -"], [l[1:] for l in body if l[0] in " +"]
+        at = [i for i in range(len(lines) - len(pre) + 1) if lines[i:i + len(pre)] == pre] if pre else []
+        if not at:
+            raise ValueError(f"patch does not apply: text of hunk {hdr} is not in the page")
+        m = re.match(r"@@ -(\d+)", hdr)
+        start = int(m.group(1)) - 1 if m else 0
+        i = min(at, key=lambda x: abs(x - start))
+        lines[i:i + len(pre)] = post
+    return "\n".join(lines)
 
 
 def validate(old: str, new: str, ctx: Ctx) -> list[str]:

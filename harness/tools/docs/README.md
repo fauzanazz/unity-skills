@@ -75,7 +75,7 @@ The cadence is: `sync` on every push (hook), then weekly `$L mine && $L cleanup`
 3. Each affected page gets one call carrying the page, the diff of only its matched text files, and the matching **active** learnings.
    - If a page matched only assets (`.unity`, `.asset`, `.fbx`, …), it gets no call; its gen blocks cover those facts.
 4. The model replies with a unified diff or `NO_CHANGE`.
-5. The diff must apply (`git apply --recount`), leave front matter and gen blocks untouched, and every added `path:line` must exist with that many lines at HEAD. Anything else is rejected and logged.
+5. The diff must apply (each hunk's old text is found in the page; header line numbers only pick between repeats), leave front matter and gen blocks untouched, and every added `path:line` must exist with that many lines at HEAD. Anything else is rejected and logged.
 6. Gen blocks are refreshed on all pages, then everything is committed to `wiki-sync`.
    - While `wiki-sync` is unmerged, new runs stack on top of it.
    - `.sync` advances only when nothing was rejected, so failures are retried on the next push.

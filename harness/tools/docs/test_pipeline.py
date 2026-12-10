@@ -113,6 +113,23 @@ def test_sync_page_marks() -> None:
     assert wiki.page_marks(again) == {f"{w}/a.md": ("s2", "r2"), f"{w}/b.md": ("s3", None)}, again
 
 
+def test_apply_patch() -> None:
+    page = "a\nb\nc\n\nd\ne\nb\nf\n"
+    # full context and right numbers; a fenced reply; a blank context line without its space
+    assert wiki.apply_patch(page, "```diff\n--- a/page.md\n+++ b/page.md\n@@ -2,4 +2,4 @@\n b\n-c\n+C\n\n d\n```") == "a\nb\nC\n\nd\ne\nb\nf\n"
+    # no context and a wrong line number (models miscount): found by its text
+    assert wiki.apply_patch(page, "--- a/page.md\n+++ b/page.md\n@@ -1,1 +1,1 @@\n-e\n+E\n") == "a\nb\nc\n\nd\nE\nb\nf\n"
+    # repeated text: the header picks the nearest match; two hunks; an added line
+    assert wiki.apply_patch(page, "@@ -7,1 +7,2 @@\n-b\n+B\n+B2\n@@ -1,1 +1,1 @@\n-a\n+A\n") == "A\nb\nc\n\nd\ne\nB\nB2\nf\n"
+    for bad in ("@@ -2,1 +2,1 @@\n-zzz\n+y\n", "@@ -2,0 +3,1 @@\n+only added\n", "@@ -2,1 +2,1 @@\n-b\nstray\n+y\n", "no hunk here"):
+        try:
+            wiki.apply_patch(page, bad)
+        except ValueError as e:
+            assert str(e).startswith("patch does not apply"), e
+        else:
+            raise AssertionError(f"must be rejected: {bad!r}")
+
+
 def test_check_model() -> None:
     provider, _, model = wiki.MODEL.partition("/")
     wiki.check_model({"provider": provider, "model": model})

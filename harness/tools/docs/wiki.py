@@ -351,7 +351,7 @@ def llm(system: str, prompt: str, tag: str, thinking: str = "low") -> str:
     with tempfile.TemporaryDirectory() as d:
         Path(d, "prompt.md").write_text(prompt)
         r = subprocess.run(["omp", "-p", "--mode", "json", "--model", MODEL, "--thinking", thinking, "--no-session",
-                            "--no-tools", "--no-skills", "--no-rules", "--no-extensions", "--no-title", "--no-lsp",
+                            "--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-title", "--no-lsp",
                             "--system-prompt", system, "@prompt.md"], cwd=d, capture_output=True, text=True, timeout=900)
     msg = None
     for line in r.stdout.splitlines():
@@ -416,7 +416,8 @@ def check_citations(text: str, ctx: Ctx) -> list[str]:
 def apply_patch(old: str, patch: str) -> str:
     """Apply a model-written unified diff by content. Models miscount header line numbers and drop context lines,
     which `git apply` rejects although every changed line is right; the header only picks between repeated text."""
-    patch = re.sub(r"^```\w*\n|\n```\s*$", "", patch.strip())
+    fenced = re.search(r"(?ms)^```\w*\n(.*?)^```[ \t]*$", patch)  # text after the fence (a closing remark) is not patch
+    patch = fenced.group(1) if fenced else patch.strip()
     hunks = re.split(r"(?m)^(?=@@ )", patch)[1:]
     if not hunks:
         raise ValueError("patch does not apply: no @@ hunk")

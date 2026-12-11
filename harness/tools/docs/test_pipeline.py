@@ -117,6 +117,8 @@ def test_apply_patch() -> None:
     page = "a\nb\nc\n\nd\ne\nb\nf\n"
     # full context and right numbers; a fenced reply; a blank context line without its space
     assert wiki.apply_patch(page, "```diff\n--- a/page.md\n+++ b/page.md\n@@ -2,4 +2,4 @@\n b\n-c\n+C\n\n d\n```") == "a\nb\nC\n\nd\ne\nb\nf\n"
+    # a remark after the fence is dropped; a fence inside the page text (context line) does not end the patch
+    assert wiki.apply_patch("x\n```mermaid\ny\n```\n", "```diff\n@@ -1,4 +1,4 @@\n x\n ```mermaid\n-y\n+Y\n ```\n```\n\nI did not run any checks.") == "x\n```mermaid\nY\n```\n"
     # no context and a wrong line number (models miscount): found by its text
     assert wiki.apply_patch(page, "--- a/page.md\n+++ b/page.md\n@@ -1,1 +1,1 @@\n-e\n+E\n") == "a\nb\nc\n\nd\nE\nb\nf\n"
     # repeated text: the header picks the nearest match; two hunks; an added line
